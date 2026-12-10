@@ -3,22 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Avi Tasks</title>
+  <title>I'm busy</title>
   <meta name="description" content="Every domain, every task, one place.">
   <meta name="theme-color" content="#f6f6f9" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0f1015" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="Avi Tasks">
+  <meta name="apple-mobile-web-app-title" content="I'm busy">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.png" type="image/png">
+  <link rel="preload" href="/mascot.webp" as="image">
   <link rel="apple-touch-icon" href="/icon-180.png">
   <link rel="stylesheet" href="/styles.css">
   <script src="/theme.js"></script>
 </head>
 <body>
-  <div id="app" aria-live="polite"><div class="boot"><div class="logo-mark"></div></div></div>
+  <div id="app" aria-live="polite"><div class="boot"><span class="mascot" style="--s:84px"><span class="m-bg"></span><img src="/mascot.webp" alt=""></span></div></div>
   <div id="modal-root"></div>
   <div id="toast" role="status"></div>
   <script src="/app.js" type="module"></script>

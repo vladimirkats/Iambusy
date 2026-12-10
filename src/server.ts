@@ -643,7 +643,7 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 migrate()
   .then(() => {
     const server = app.listen(PORT, () => {
-      console.log(`Avi Tasks listening on :${PORT} (email sign-in ${emailEnabled ? "on" : "off"})`);
+      console.log(`I'm busy listening on :${PORT} (email sign-in ${emailEnabled ? "on" : "off"})`);
     });
     process.on("SIGTERM", () => {
       server.close(() => void pool.end());

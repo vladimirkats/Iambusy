@@ -1,4 +1,4 @@
-// Avi Tasks — web app (no build step). Talks to the JSON API under /api.
+// I'm busy — web app (no build step). Talks to the JSON API under /api.
 
 const $app = document.getElementById("app");
 const $modal = document.getElementById("modal-root");
@@ -91,6 +91,14 @@ const I = {
   moon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
 };
 
+// The animated mascot: the cartoon character pops out of a gradient circle and bobs.
+function mascot(size, cls = "") {
+  const extras = cls === "big"
+    ? '<span class="bubble">I\'m busy!</span><span class="orb o1">⏰</span><span class="orb o2">📅</span><span class="orb o3">✅</span>'
+    : "";
+  return `<span class="mascot ${cls}" style="--s:${size}px" aria-hidden="true"><span class="m-bg"></span><img src="/mascot.webp" alt="" draggable="false">${extras}</span>`;
+}
+
 const STATUS = { todo: "To do", doing: "In progress", done: "Done" };
 const STATUS_COLOR = { todo: "var(--faint)", doing: "var(--accent)", done: "var(--ok)" };
 const PRIO = ["None", "Low", "Medium", "High"];
@@ -180,7 +188,7 @@ function renderAuth() {
       </form>
       ${S.config.emailLogin ? `<div class="or">or</div><button class="btn block" data-act="code-request">✉️ Email me a sign-in code</button>` : ""}`;
   }
-  $app.innerHTML = `<div class="auth"><div class="auth-card"><div class="auth-brand"><div class="logo-mark"></div>Avi Tasks</div>${body}</div></div>`;
+  $app.innerHTML = `<div class="auth"><div class="auth-card"><div class="auth-hero">${mascot(124, "big")}</div><div class="auth-brand">I'm busy</div>${body}</div></div>`;
 }
 
 async function submitAuth(form) {
@@ -226,7 +234,7 @@ function render() {
   $app.innerHTML = `
   <div class="shell">
     <aside class="sidebar">
-      <div class="brand"><div class="logo-mark"></div>Avi Tasks</div>
+      <div class="brand">${mascot(36, "small")}I'm busy</div>
       <nav class="nav">
         <button class="nav-item ${r.name === "overview" ? "on" : ""}" data-go="#/">${I.home}Overview</button>
         <button class="nav-item ${r.name === "today" ? "on" : ""}" data-go="#/today">${I.today}Today<span class="count ${c.overdue ? "alert" : ""}">${c.today + c.overdue || ""}</span></button>

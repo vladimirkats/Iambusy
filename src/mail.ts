@@ -17,15 +17,15 @@ const transport = emailEnabled
     })
   : null;
 
-const from = process.env.MAIL_FROM || (user ? `Avi Tasks <${user}>` : "");
+const from = process.env.MAIL_FROM || (user ? `"I'm busy" <${user}>` : "");
 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 function layout(body: string) {
   return `<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:440px;margin:0 auto;padding:24px;color:#1c1c28">
-  <div style="font-weight:700;font-size:18px;margin-bottom:16px">Avi Tasks</div>${body}
-  <div style="color:#8a8aa0;font-size:12px;margin-top:24px">You got this email because someone used this address in Avi Tasks.</div></div>`;
+  <div style="font-weight:700;font-size:18px;margin-bottom:16px">I&#39;m busy</div>${body}
+  <div style="color:#8a8aa0;font-size:12px;margin-top:24px">You got this email because someone used this address in I&#39;m busy.</div></div>`;
 }
 
 export async function sendLoginCode(to: string, code: string) {
@@ -33,7 +33,7 @@ export async function sendLoginCode(to: string, code: string) {
   await transport.sendMail({
     from,
     to,
-    subject: `${code} is your Avi Tasks sign-in code`,
+    subject: `${code} is your I'm busy sign-in code`,
     text: `Your sign-in code is ${code}. It expires in 10 minutes.`,
     html: layout(
       `<p>Your sign-in code:</p><div style="font-size:32px;font-weight:700;letter-spacing:6px;margin:12px 0">${code}</div><p style="color:#55556a">It expires in 10 minutes. If you didn't ask for it, ignore this email.</p>`,
@@ -49,10 +49,10 @@ export async function sendShareNotice(to: string, byName: string, what: string) 
       from,
       to,
       subject: `${byName} shared "${what}" with you`,
-      text: `${byName} shared "${what}" with you in Avi Tasks. ${url}`,
+      text: `${byName} shared "${what}" with you in I'm busy. ${url}`,
       html: layout(
         `<p><b>${esc(byName)}</b> shared <b>${esc(what)}</b> with you.</p>${
-          url ? `<p><a href="${esc(url)}" style="color:#5b6cff">Open Avi Tasks</a></p>` : ""
+          url ? `<p><a href="${esc(url)}" style="color:#5b6cff">Open I&#39;m busy</a></p>` : ""
         }<p style="color:#55556a">Sign in with this email address to see it.</p>`,
       ),
     });

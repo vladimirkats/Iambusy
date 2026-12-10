@@ -1,4 +1,4 @@
-# Avi Tasks
+# I'm busy
 
 One place to see every domain (Codeport, other projects, personal) and every task in it — and to share tasks with the people you work with.
 
@@ -25,7 +25,7 @@ Data lives in PostgreSQL. Tables are created on start. On Google Cloud, Codeport
 | `DATABASE_URL` | PostgreSQL connection string (required). |
 | `SMTP_USER`, `SMTP_PASS` | Turns on email sign-in codes and share emails. Gmail: your address and a Google App password. |
 | `SMTP_HOST`, `SMTP_PORT` | Defaults to `smtp.gmail.com:465`. |
-| `MAIL_FROM` | Sender, e.g. `Avi Tasks <tasks@example.com>`. |
+| `MAIL_FROM` | Sender, e.g. `"I'm busy" <tasks@example.com>`. |
 | `APP_URL` | Public address, used as the link in share emails. |
 
 ## Stack

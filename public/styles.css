@@ -58,19 +58,56 @@ svg { flex-shrink: 0; }
 .muted { color: var(--muted); }
 .boot { height: 100vh; display: grid; place-items: center; }
 
-/* ---------- logo ---------- */
-.logo-mark {
-  width: 30px; height: 30px; border-radius: 9px;
-  background: linear-gradient(135deg, #6e6ff7, #4b4ce0 60%, #22a06b);
-  position: relative; flex-shrink: 0;
+/* ---------- mascot ---------- */
+.mascot { position: relative; display: inline-block; width: var(--s); height: var(--s); flex-shrink: 0; }
+.mascot .m-bg {
+  position: absolute; inset: 0; border-radius: 50%;
+  background: linear-gradient(180deg, #6e6ff7, #22a06b);
+  box-shadow: inset 0 -4px 10px rgba(0, 0, 0, .12);
 }
-.logo-mark::after {
-  content: ""; position: absolute; left: 9px; top: 7px; width: 7px; height: 12px;
-  border: solid #fff; border-width: 0 3px 3px 0; transform: rotate(45deg); border-radius: 1px;
+.mascot img {
+  position: absolute; left: -6%; bottom: 0; width: 112%; height: 112%; user-select: none; pointer-events: none;
+  clip-path: inset(-30% 0 0 0 round 0 0 999px 999px);
+  transform-origin: 50% 100%;
+  animation: bob 3.4s ease-in-out infinite;
 }
-.boot .logo-mark { width: 54px; height: 54px; border-radius: 16px; animation: pulse 1.2s ease-in-out infinite; }
-.boot .logo-mark::after { left: 18px; top: 12px; width: 12px; height: 22px; border-width: 0 5px 5px 0; }
-@keyframes pulse { 50% { opacity: .5; transform: scale(.95); } }
+@keyframes bob {
+  0%, 100% { transform: translateY(0) rotate(0); }
+  25% { transform: translateY(-4%) rotate(-3deg); }
+  50% { transform: translateY(0) rotate(0); }
+  75% { transform: translateY(-3%) rotate(2.5deg); }
+}
+.mascot.small img { animation-duration: 4.5s; }
+.brand:hover .mascot img, .mascot.small:hover img { animation: wiggle .6s ease-in-out 2; }
+@keyframes wiggle { 25% { transform: rotate(-9deg) scale(1.05); } 75% { transform: rotate(9deg) scale(1.05); } }
+.boot .mascot img { animation: hop 1.1s cubic-bezier(.3, 0, .3, 1) infinite; }
+@keyframes hop { 0%, 100% { transform: translateY(0) scaleY(1); } 15% { transform: translateY(0) scaleY(.92); } 45% { transform: translateY(-14%) scaleY(1.04); } 70% { transform: translateY(0) scaleY(.96); } }
+.mascot .bubble {
+  position: absolute; left: 78%; top: -12%; z-index: 2;
+  background: #fff; color: #16161f; font-weight: 800; font-size: 15px; letter-spacing: -.01em;
+  padding: 6px 12px; border-radius: 14px; border: 2.5px solid #1b1838; white-space: nowrap;
+  transform-origin: 0 100%; animation: talk 5.5s ease-in-out infinite;
+}
+.mascot .bubble::after {
+  content: ""; position: absolute; left: 10px; bottom: -9px; width: 12px; height: 12px;
+  background: #fff; border: solid #1b1838; border-width: 0 2.5px 2.5px 0; transform: rotate(45deg) skew(10deg, 10deg);
+}
+@keyframes talk {
+  0%, 6% { transform: scale(0) rotate(-8deg); }
+  12% { transform: scale(1.15) rotate(3deg); }
+  16%, 72% { transform: scale(1) rotate(0); }
+  78%, 100% { transform: scale(0) rotate(-8deg); }
+}
+.mascot .orb { position: absolute; font-size: calc(var(--s) * .2); filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .2)); animation: float 3s ease-in-out infinite; }
+.mascot .o1 { left: -22%; top: 18%; }
+.mascot .o2 { right: -24%; top: 52%; animation-delay: -1s; }
+.mascot .o3 { left: -16%; bottom: -2%; animation-delay: -2s; }
+@keyframes float { 0%, 100% { transform: translateY(0) rotate(-6deg); } 50% { transform: translateY(-9px) rotate(6deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .mascot img, .mascot .orb { animation: none !important; }
+  .mascot .bubble { animation: none; transform: none; }
+}
+.boot { height: 100vh; display: grid; place-items: center; }
 
 /* ---------- buttons & inputs ---------- */
 .btn {
@@ -111,7 +148,9 @@ label.field > span { display: block; font-size: 13px; font-weight: 600; color: v
   width: 100%; max-width: 390px; background: var(--surface); border-radius: 20px;
   padding: 32px 28px 26px; box-shadow: var(--shadow); border: 1px solid var(--border);
 }
-.auth-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; margin-bottom: 6px; }
+.auth-hero { display: flex; justify-content: center; padding: 22px 0 14px; }
+.auth-brand { font-weight: 800; font-size: 26px; letter-spacing: -.02em; text-align: center; margin-bottom: 4px; }
+.auth-sub { text-align: center; }
 .auth-sub { color: var(--muted); margin: 0 0 22px; }
 .tabs { display: flex; background: var(--surface-2); border-radius: 10px; padding: 3px; margin-bottom: 20px; }
 .tabs button { flex: 1; height: 34px; border-radius: 8px; font-weight: 600; color: var(--muted); }

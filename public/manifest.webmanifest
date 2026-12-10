@@ -1,6 +1,6 @@
 {
-  "name": "Avi Tasks",
-  "short_name": "Avi Tasks",
+  "name": "I'm busy",
+  "short_name": "I'm busy",
   "description": "Every domain, every task, one place.",
   "start_url": "/",
   "scope": "/",
