@@ -3,8 +3,8 @@ import nodemailer from "nodemailer";
 // Email is optional. With SMTP_USER and SMTP_PASS set (for Gmail: the address and a
 // Google "App password"), people can sign in with a code sent by email and get an
 // email when someone shares a task or domain with them.
-const user = process.env.SMTP_USER;
-const pass = process.env.SMTP_PASS;
+const user = process.env.SMTP_USER || "";
+const pass = process.env.SMTP_PASS || "";
 
 export const emailEnabled = Boolean(user && pass);
 
