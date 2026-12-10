@@ -1,6 +1,6 @@
 // Keeps the app shell available offline. Data (/api) always comes from the network.
-const CACHE = "im-busy-v2";
-const SHELL = ["/", "/styles.css", "/app.js", "/theme.js", "/mascot.webp", "/favicon.png", "/manifest.webmanifest"];
+const CACHE = "im-busy-v3";
+const SHELL = ["/", "/styles.css", "/app.js", "/theme.js", "/voice.js", "/mascot.webp", "/favicon.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

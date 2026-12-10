@@ -1,5 +1,7 @@
 // I'm busy — web app (no build step). Talks to the JSON API under /api.
 
+import { voiceSupported, listen, parseTask, VOICE_LANGS, voiceLang, setVoiceLang } from "/voice.js";
+
 const $app = document.getElementById("app");
 const $modal = document.getElementById("modal-root");
 const $toast = document.getElementById("toast");
@@ -77,6 +79,8 @@ const I = {
   today: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 16 2 2 4-4"/></svg>',
   people: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
   user: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>',
+  mic: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8"/></svg>',
+  micBig: '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8"/></svg>',
   plus: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   plusSm: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg>',
@@ -174,7 +178,7 @@ function renderAuth() {
   } else {
     const reg = a.mode === "register";
     body = `
-      <p class="auth-sub">Every domain, every task — one place.</p>
+      <p class="auth-sub">${a.connecting ? "Sign in to connect I'm busy to Claude." : "Every domain, every task — one place."}</p>
       <div class="tabs">
         <button class="${reg ? "" : "on"}" data-act="auth-mode" data-mode="signin">Sign in</button>
         <button class="${reg ? "on" : ""}" data-act="auth-mode" data-mode="register">Create account</button>
@@ -252,6 +256,7 @@ function render() {
     <main class="main">${view}</main>
   </div>
   <button class="fab" data-act="task-new" aria-label="New task">${I.plus}</button>
+  ${voiceSupported ? `<button class="fab fab-mic" data-act="voice" aria-label="Add a task by voice">${I.mic}</button>` : ""}
   <nav class="tabbar">
     <button class="${r.name === "overview" || r.name === "domain" ? "on" : ""}" data-go="#/">${I.home}Overview</button>
     <button class="${r.name === "today" ? "on" : ""}" data-go="#/today">${I.today}Today${c.overdue + c.today ? `<span class="badge">${c.overdue + c.today}</span>` : ""}</button>
@@ -316,7 +321,7 @@ function viewOverview() {
       <div class="dc-next">${next.length ? next.map((x) => `<div class="row"><span class="dot" style="background:${STATUS_COLOR[x.status]};border-radius:50%;width:7px;height:7px"></span><span class="tt">${esc(x.title)}</span>${x.dueDate ? `<span class="meta" style="margin:0"><span class="due ${dueClass(x)}">${esc(fmtDue(x.dueDate))}</span></span>` : ""}</div>`).join("") : `<div class="dc-empty">Nothing open — nice.</div>`}</div>
     </button>`;
   });
-  return `${topbar(`<span class="t">${greeting()}, ${esc(S.me.name.split(" ")[0])}</span>`, dateStr, `<button class="btn primary desktop-only" data-act="task-new">${I.plusSm} New task</button>`)}
+  return `${topbar(`<span class="t">${greeting()}, ${esc(S.me.name.split(" ")[0])}</span>`, dateStr, `${voiceSupported ? `<button class="btn desktop-only" data-act="voice" title="Add a task by voice">${I.mic} Say a task</button>` : ""}<button class="btn primary desktop-only" data-act="task-new">${I.plusSm} New task</button>`)}
   <div class="content">
     <div class="stats">
       <button class="stat ${c.overdue ? "alert" : ""}" data-go="#/today"><div class="n">${c.overdue}</div><div class="l">Overdue</div></button>
@@ -335,6 +340,7 @@ function quickAdd(defaultDomain, defaultDate) {
     <input class="input" name="title" placeholder="Add a task…" autocomplete="off" required>
     <select class="select" name="domainId" aria-label="Domain">${opts}</select>
     <input class="input" type="date" name="dueDate" value="${defaultDate || ""}" aria-label="Due date">
+    ${voiceSupported ? `<button class="btn" type="button" data-act="voice" title="Add by voice" aria-label="Add by voice">${I.mic}</button>` : ""}
     <button class="btn primary" type="submit">${I.plusSm} Add</button>
   </form>`;
 }
@@ -421,6 +427,7 @@ function showModal(html, cls = "") {
   $modal.innerHTML = `<div class="overlay" data-overlay><div class="sheet ${cls}" role="dialog" aria-modal="true">${html}</div></div>`;
 }
 function closeModal() {
+  if (activeListen) { activeListen.abort(); activeListen = null; }
   S.modal = null;
   $modal.innerHTML = "";
 }
@@ -475,19 +482,75 @@ function newTaskModal(defaults = {}) {
   const r = route();
   const dId = defaults.domainId || (r.name === "domain" ? r.id : S.domains[0]?.id);
   const due = defaults.dueDate ?? (r.name === "today" ? today() : "");
+  const prio = defaults.priority || 0;
   S.modal = { kind: "new" };
+  const heard = defaults.heard
+    ? `<div class="heard"><span class="muted">${I.mic} “${esc(defaults.heard)}”</span>${(defaults.found || []).map((f) =>
+        f.kind === "domain" ? `<span class="chip" style="--c:var(--accent)">${esc(f.label)}</span>`
+        : f.kind === "due" ? `<span class="chip" style="--c:var(--warn)">${I.cal} ${esc(fmtDue(f.value))}</span>`
+        : `<span class="chip" style="--c:var(--danger)">${esc(PRIO[f.value])}</span>`).join("")}</div>`
+    : "";
   showModal(`
-    ${sheetHead("New task")}
+    ${sheetHead(defaults.heard ? "Check and add" : "New task")}
     <form class="sheet-body" data-form="task-create">
-      <textarea class="title-input" name="title" rows="1" placeholder="What needs doing?" maxlength="300" required autofocus></textarea>
+      ${heard}
+      <div class="title-row"><textarea class="title-input" name="title" rows="1" placeholder="What needs doing?" maxlength="300" required autofocus>${esc(defaults.title || "")}</textarea>${voiceSupported ? `<button type="button" class="icon-btn" data-act="voice-modal" title="Dictate">${I.mic}</button>` : ""}</div>
       <div class="prop"><div class="k">Domain</div><select class="select" name="domainId" style="height:36px">${S.domains.map((d) => `<option value="${d.id}" ${d.id === dId ? "selected" : ""}>${esc(d.name)}</option>`).join("")}</select></div>
-      <div class="prop"><div class="k">Due</div><div class="date-row"><input class="input" type="date" name="dueDate" value="${due}">${[["Today", today()], ["Tomorrow", addDays(1)]].map(([l, v]) => `<button type="button" class="btn sm" data-act="form-due" data-due="${v}">${l}</button>`).join("")}</div></div>
-      <div class="prop"><div class="k">Priority</div><select class="select" name="priority" style="height:36px">${PRIO.map((p, i) => `<option value="${i}">${p}</option>`).join("")}</select></div>
+      <div class="prop"><div class="k">Due</div><div class="date-row"><input class="input" type="date" name="dueDate" value="${esc(due)}">${[["Today", today()], ["Tomorrow", addDays(1)]].map(([l, v]) => `<button type="button" class="btn sm" data-act="form-due" data-due="${v}">${l}</button>`).join("")}</div></div>
+      <div class="prop"><div class="k">Priority</div><select class="select" name="priority" style="height:36px">${PRIO.map((p, i) => `<option value="${i}" ${i === prio ? "selected" : ""}>${p}</option>`).join("")}</select></div>
       <label class="field" style="margin-top:10px"><textarea class="textarea" name="notes" placeholder="Notes (optional)" maxlength="5000"></textarea></label>
       <label class="field"><span>Share with (optional)</span><input class="input" name="share" type="email" placeholder="email@example.com"></label>
-      <button class="btn primary block" type="submit">Create task</button>
+      <button class="btn primary block" type="submit">${defaults.heard ? "Add task" : "Create task"}</button>
     </form>`);
-  setTimeout(() => $modal.querySelector("textarea[name=title]")?.focus(), 50);
+  setTimeout(() => { const t = $modal.querySelector("textarea[name=title]"); if (t) { autoGrow(t); t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }, 50);
+}
+
+// ---------- voice ----------
+let activeListen = null;
+function voiceSheet(text, state = "listening") {
+  const name = VOICE_LANGS.find(([c]) => c === voiceLang())?.[1] || "";
+  showModal(`
+    ${sheetHead("Say a task")}
+    <div class="sheet-body voice-body">
+      <button class="mic-orb ${state}" data-act="voice-stop" aria-label="Stop">${I.micBig}</button>
+      <div class="voice-text ${text ? "" : "muted"}">${text ? esc(text) : state === "listening" ? "Listening… e.g. “Call the notary tomorrow, urgent, in Real estate”" : ""}</div>
+      <div class="voice-foot muted">${esc(name)} · change in Account</div>
+      <div class="voice-actions"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="voice-stop">Done</button></div>
+    </div>`, "narrow");
+}
+
+async function startVoice(target = "new") {
+  if (activeListen) return;
+  const keep = target === "modal" ? Object.fromEntries(new FormData($modal.querySelector("form[data-form=task-create]"))) : null;
+  S.modal = { kind: "voice" };
+  voiceSheet("");
+  const l = listen({
+    onText: (t) => {
+      const el = $modal.querySelector(".voice-text");
+      if (el) { el.textContent = t; el.classList.remove("muted"); }
+    },
+  });
+  activeListen = l;
+  try {
+    const text = await l.promise;
+    activeListen = null;
+    if (S.modal?.kind !== "voice") return; // cancelled
+    if (!text) { closeModal(); toast("Didn't catch that. Try again.", true); return; }
+    const parsed = parseTask(text, S.domains);
+    const r = route();
+    newTaskModal({
+      title: parsed.title,
+      dueDate: parsed.dueDate ?? keep?.dueDate ?? undefined,
+      priority: parsed.priority || Number(keep?.priority || 0),
+      domainId: parsed.domainId || (keep ? Number(keep.domainId) : r.name === "domain" ? r.id : undefined),
+      heard: text,
+      found: parsed.found,
+    });
+  } catch (e) {
+    activeListen = null;
+    closeModal();
+    if (e.message) toast(e.message, true);
+  }
 }
 
 const EMOJI = ["", "🚀", "💼", "🏠", "💡", "📈", "🧪", "🎯", "🛠️", "🌍", "❤️", "📚"];
@@ -515,8 +578,12 @@ function domainModal(id) {
       <div class="sheet-foot"><span class="grow"></span>${owner ? `<button class="btn sm danger" data-act="domain-delete">${I.trash} Delete domain</button>` : ""}</div>` : ""}`, "narrow");
 }
 
-function accountModal() {
+async function accountModal() {
   S.modal = { kind: "account" };
+  try { S.connections = await api("GET", "/api/connections"); } catch { S.connections = S.connections || []; }
+  if (S.modal?.kind !== "account") return;
+  const mcpUrl = `${location.origin}/mcp`;
+  const conns = (S.connections || []).map((c) => `<div class="conn"><span class="avatar lg" style="--c:#d97757">${esc((c.name || "?")[0].toUpperCase())}</span><div class="who"><b>${esc(c.name)}</b><small>${esc(c.host)} · connected ${esc(new Date(c.since).toLocaleDateString("en-GB", { day: "numeric", month: "short" }))}</small></div><button class="btn sm" data-act="disconnect" data-client="${esc(c.clientId)}">Disconnect</button></div>`).join("");
   const theme = (() => { try { return localStorage.getItem("theme") || "system"; } catch { return "system"; } })();
   showModal(`
     ${sheetHead("Account")}
@@ -529,6 +596,18 @@ function accountModal() {
       </form>
       <div class="block-title">Theme</div>
       <div class="seg">${["system", "light", "dark"].map((t) => `<button class="${theme === t ? "on" : ""}" data-act="set-theme" data-theme="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join("")}</div>
+      ${voiceSupported ? `<div class="block-title">${I.mic} Voice input language</div>
+      <div class="seg">${VOICE_LANGS.map(([c, n]) => `<button class="${voiceLang() === c ? "on" : ""}" data-act="set-voice-lang" data-lang="${c}">${n}</button>`).join("")}</div>` : ""}
+      <div class="block-title">✳️ Connect to Claude</div>
+      <div class="note">Let Claude read and manage your tasks: “What's due today?”, “Turn these meeting notes into tasks in Codeport”, “Add this summary to the investor task”.
+        <ol class="steps">
+          <li>In Claude open <b>Settings → Connectors → Add custom connector</b>.</li>
+          <li>Name it <b>I'm busy</b> and paste this address:</li>
+        </ol>
+        <div class="copy-row"><input class="input" readonly value="${esc(mcpUrl)}" aria-label="Connector address"><button class="btn" data-act="copy" data-text="${esc(mcpUrl)}">Copy</button></div>
+        <ol class="steps" start="3"><li>Press <b>Connect</b>, sign in here and choose <b>Allow</b>.</li></ol>
+      </div>
+      ${conns ? `<div class="block-title">Connected apps</div>${conns}` : ""}
       <div class="block-title">On your phone</div>
       <div class="note">iPhone: open this site in Safari → Share → <b>Add to Home Screen</b>. Android: Chrome menu → <b>Install app</b>.</div>
     </div>
@@ -588,6 +667,16 @@ document.addEventListener("click", async (e) => {
         break;
       }
       case "task-new": newTaskModal(); break;
+      case "voice": startVoice(); break;
+      case "voice-modal": startVoice("modal"); break;
+      case "voice-stop": activeListen?.stop(); break;
+      case "copy": {
+        try { await navigator.clipboard.writeText(el.dataset.text); toast("Copied"); }
+        catch { el.previousElementSibling?.select?.(); toast("Select and copy the address", true); }
+        break;
+      }
+      case "disconnect": await api("DELETE", `/api/connections/${encodeURIComponent(el.dataset.client)}`); toast("Disconnected"); await accountModal(); break;
+      case "set-voice-lang": setVoiceLang(el.dataset.lang); accountModal(); break;
       case "account": accountModal(); break;
       case "theme-toggle": applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); render(); break;
       case "set-theme": applyTheme(el.dataset.theme); accountModal(); render(); break;
@@ -715,6 +804,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (e.target.form) e.target.form.requestSubmit(); else e.target.blur();
   }
+  if (e.key === "v" && !S.modal && S.me && voiceSupported && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); startVoice(); }
   if (e.key === "n" && !S.modal && S.me && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); newTaskModal(); }
 });
 
@@ -760,14 +850,23 @@ document.addEventListener("drop", async (e) => {
 });
 
 // ---------- start ----------
+// After signing in, go back to a connect page (Claude's "Allow" screen) if one sent us here.
+function returnAfterLogin() {
+  const ret = new URLSearchParams(location.search).get("return") || "";
+  if (ret.startsWith("/oauth/authorize?")) { location.replace(ret); return true; }
+  return false;
+}
+
 async function boot() {
   try { S.config = await api("GET", "/api/config"); } catch {}
   try {
     S.me = await api("GET", "/api/me");
   } catch {
     S.me = null;
+    if (new URLSearchParams(location.search).get("return")) S.auth.connecting = true;
     return render();
   }
+  if (returnAfterLogin()) return;
   await load();
   render();
 }

@@ -7,6 +7,8 @@ One place to see every domain (Codeport, other projects, personal) and every tas
 - **Domain board** — Trello-style To do / In progress / Done, drag and drop on desktop.
 - **Sharing** — share a single task or a whole domain by email. People without an account see it as soon as they sign up with that email.
 - **Sign in** — email + password, or a one-time code by email (when SMTP is set).
+- **Voice** — say a task (“Call the notary tomorrow, urgent, in Real estate”): due date, priority and domain are picked out of the phrase. English, Italian, Russian, Hebrew; uses the browser's own speech recognition.
+- **Claude connector** — add `<app address>/mcp` in Claude → Settings → Connectors → Add custom connector. Sign-in is OAuth 2.1 (dynamic client registration, PKCE, refresh-token rotation); users see and revoke connected apps in Account. Tools: list_domains, list_tasks, get_task, create_task, create_tasks, update_task, complete_task, add_to_task, share, create_domain, delete_task.
 - Installable on phones (PWA), light and dark themes.
 
 ## Run locally
@@ -18,7 +20,11 @@ DATABASE_URL=postgresql://localhost/avitasks npm run dev   # http://localhost:80
 
 Data lives in PostgreSQL. Tables are created on start. On Google Cloud, Codeport creates a Cloud SQL database for the app and sets `DATABASE_URL`.
 
-## Configuration (all optional)
+## Tests
+
+`node scripts/e2e-mcp.mjs <cookie file of user A> <cookie file of user B>` runs the whole connector flow (OAuth and every tool) against a local server with test data.
+
+## Configuration
 
 | Variable | What it does |
 |---|---|
@@ -26,7 +32,8 @@ Data lives in PostgreSQL. Tables are created on start. On Google Cloud, Codeport
 | `SMTP_USER`, `SMTP_PASS` | Turns on email sign-in codes and share emails. Gmail: your address and a Google App password. |
 | `SMTP_HOST`, `SMTP_PORT` | Defaults to `smtp.gmail.com:465`. |
 | `MAIL_FROM` | Sender, e.g. `"I'm busy" <tasks@example.com>`. |
-| `APP_URL` | Public address, used as the link in share emails. |
+| `APP_URL` | Public address: links in share emails and the OAuth issuer for the Claude connector (falls back to the request's host). |
+| `APP_TIMEZONE` | Time zone for “today” in the Claude connector, default `Europe/Rome`. |
 
 ## Stack
 

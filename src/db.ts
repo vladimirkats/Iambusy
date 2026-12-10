@@ -124,6 +124,34 @@ CREATE TABLE IF NOT EXISTS pending_shares (
   invited_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS pending_shares_email ON pending_shares(email);
+
+-- Claude connector: OAuth clients registered by Claude (dynamic client registration),
+-- one-time authorization codes and access/refresh tokens. Codes and tokens are stored hashed.
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  client_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  redirect_uris TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  expires_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  token_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('access','refresh')),
+  client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS oauth_tokens_user ON oauth_tokens(user_id, client_id);
 `;
 
 /** Creates the tables if missing. Several instances may start at once, so it holds a lock. */
@@ -143,4 +171,6 @@ export async function cleanup() {
   const now = Date.now();
   await db.run("DELETE FROM sessions WHERE expires_at < ?", now);
   await db.run("DELETE FROM login_codes WHERE expires_at < ?", now);
+  await db.run("DELETE FROM oauth_codes WHERE expires_at < ?", now);
+  await db.run("DELETE FROM oauth_tokens WHERE expires_at < ?", now);
 }

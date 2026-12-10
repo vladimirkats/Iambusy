@@ -1,0 +1,411 @@
+// The Claude connector: an MCP server at /mcp (Streamable HTTP, stateless).
+// Every call carries an OAuth bearer token; the tools act as that user with the same rules as the web app.
+import express, { Router, type Request, type Response } from "express";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
+import * as core from "./core.js";
+import { AppError, type Actor, type TaskView } from "./core.js";
+import { bearerUser, baseUrl, resourceMetadataUrl } from "./oauth.js";
+
+const PRIORITY = ["none", "low", "medium", "high"] as const;
+const DEFAULT_TZ = process.env.APP_TIMEZONE || "Europe/Rome";
+
+function todayIn(tz?: string) {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: tz || DEFAULT_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+const addDays = (ymd: string, n: number) => {
+  const d = new Date(ymd + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+
+const INSTRUCTIONS = `I'm busy is the user's task manager. Work is grouped into domains (projects or areas of life, e.g. "Codeport", "Personal"); each task has a status (todo, doing, done), an optional due date, a priority, notes, a checklist and people it is shared with.
+- Refer to domains by name; call list_domains when unsure which exist.
+- To turn a document, meeting notes or a conversation into tasks, use create_tasks (one call, many tasks) and put the useful context in each task's notes.
+- To attach content to an existing task (a summary, links, a draft), use add_to_task; it appends to the notes and can add checklist items.
+- Dates are YYYY-MM-DD in the user's time zone. Resolve words like "tomorrow" or "Friday" yourself before calling.
+- Ask the user before delete_task, and before sharing with someone they did not name.`;
+
+function view(t: TaskView, base: string, today: string, full = false) {
+  return {
+    id: t.id,
+    title: t.title,
+    domain: t.domainName,
+    status: t.status,
+    priority: PRIORITY[t.priority],
+    due: t.dueDate,
+    ...(t.dueDate && t.status !== "done" && t.dueDate < today ? { overdue: true } : {}),
+    ...(t.sharedWithMe ? { sharedBy: t.creator.name } : {}),
+    ...(t.members.length || t.pending.length
+      ? { people: [...t.members.map((m) => m.email), ...t.pending.map((e) => `${e} (invited)`)] }
+      : {}),
+    ...(t.subtasks.length
+      ? full
+        ? { checklist: t.subtasks.map((s) => ({ id: s.id, item: s.title, done: s.done })) }
+        : { checklist: `${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length} done` }
+      : {}),
+    ...(t.notes ? { notes: full || t.notes.length <= 160 ? t.notes : t.notes.slice(0, 160) + "…" } : {}),
+    ...(full ? { createdBy: t.creator.name, completedAt: t.completedAt, link: `${base}/#/d/${t.domainId}` } : {}),
+  };
+}
+
+const ok = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 1) }] });
+const err = (message: string) => ({ isError: true, content: [{ type: "text" as const, text: message }] });
+
+async function run<T>(fn: () => Promise<T>) {
+  try {
+    return ok(await fn());
+  } catch (e) {
+    if (e instanceof AppError) return err(e.message);
+    console.error("mcp tool failed", e);
+    return err("Something went wrong in I'm busy. Try again.");
+  }
+}
+
+const date = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
+  .describe("Due date, YYYY-MM-DD");
+const priority = z.enum(PRIORITY).describe("Priority: none, low, medium or high");
+const status = z.enum(core.STATUSES).describe("todo, doing (in progress) or done");
+const domainRef = z.string().min(1).max(60).describe("Domain name (or id). Defaults to the user's Personal domain.");
+
+const newTask = {
+  title: z.string().min(1).max(300).describe("Short task title"),
+  domain: domainRef.optional(),
+  notes: z.string().max(5000).optional().describe("Details, context, links"),
+  due_date: date.optional(),
+  priority: priority.optional(),
+  status: status.optional(),
+  checklist: z.array(z.string().min(1).max(300)).max(30).optional().describe("Checklist items"),
+  share_with: z.array(z.string().email()).max(10).optional().describe("Emails to share this task with"),
+};
+type NewTask = { [K in keyof typeof newTask]?: z.infer<(typeof newTask)[K]> } & { title: string };
+
+async function createOne(me: Actor, t: NewTask) {
+  const domainId = await core.resolveDomain(me.id, t.domain);
+  const id = await core.createTask(me.id, {
+    domainId,
+    title: t.title,
+    notes: t.notes,
+    dueDate: t.due_date,
+    priority: t.priority ? PRIORITY.indexOf(t.priority) : 0,
+    status: t.status,
+  });
+  for (const item of t.checklist || []) await core.addSubtask(me.id, id, item);
+  const shared: string[] = [];
+  for (const email of t.share_with || []) shared.push((await core.share(me, "task", id, email)).email);
+  return id;
+}
+
+function buildServer(me: Actor, req: Request) {
+  const base = baseUrl(req);
+  const server = new McpServer({ name: "im-busy", title: "I'm busy", version: "1.0.0" }, { instructions: INSTRUCTIONS });
+  const get = async (id: number) => view(await core.getTask(me.id, id), base, todayIn(), true);
+
+  server.registerTool(
+    "list_domains",
+    {
+      title: "List domains",
+      description: "The user's domains (projects / areas of life) with open, overdue and done counts and who each is shared with.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    () =>
+      run(async () => {
+        const [domains, tasks] = await Promise.all([core.listDomains(me.id), core.listTasks(me.id)]);
+        const today = todayIn();
+        return domains.map((d) => {
+          const own = tasks.filter((t) => t.domainId === d.id);
+          const open = own.filter((t) => t.status !== "done");
+          return {
+            id: d.id,
+            name: d.name,
+            role: d.role,
+            open: open.length,
+            inProgress: open.filter((t) => t.status === "doing").length,
+            overdue: open.filter((t) => t.dueDate && t.dueDate < today).length,
+            done: own.length - open.length,
+            sharedWith: [d.owner, ...d.members].filter((u) => u.id !== me.id).map((u) => u.email).concat(d.pending.map((e) => `${e} (invited)`)),
+          };
+        });
+      }),
+  );
+
+  server.registerTool(
+    "list_tasks",
+    {
+      title: "Find tasks",
+      description:
+        "Find the user's tasks. By default open tasks (todo and in progress) across all domains, soonest due first. Filter by domain, status, due window, sharing or text.",
+      inputSchema: {
+        domain: domainRef.optional(),
+        status: z.enum(["open", "todo", "doing", "done", "all"]).optional().describe("Default: open"),
+        due: z
+          .enum(["overdue", "today", "today_or_overdue", "tomorrow", "this_week", "no_date"])
+          .optional()
+          .describe("Due window, in the user's time zone"),
+        shared: z.enum(["with_me", "by_me"]).optional().describe("Only tasks shared with the user, or that the user shared"),
+        search: z.string().max(100).optional().describe("Text to look for in titles and notes"),
+        timezone: z.string().max(60).optional().describe(`IANA time zone for 'today', default ${DEFAULT_TZ}`),
+        limit: z.number().int().min(1).max(200).optional().describe("Default 50"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    (a) =>
+      run(async () => {
+        const today = todayIn(a.timezone);
+        let tasks = await core.listTasks(me.id);
+        if (a.domain) {
+          const id = await core.resolveDomain(me.id, a.domain);
+          tasks = tasks.filter((t) => t.domainId === id);
+        }
+        const st = a.status || "open";
+        if (st === "open") tasks = tasks.filter((t) => t.status !== "done");
+        else if (st !== "all") tasks = tasks.filter((t) => t.status === st);
+        if (a.due) {
+          const week = addDays(today, 7);
+          const due = (t: TaskView) => t.dueDate || "";
+          tasks = tasks.filter((t) =>
+            a.due === "overdue" ? due(t) && due(t) < today
+            : a.due === "today" ? due(t) === today
+            : a.due === "today_or_overdue" ? due(t) && due(t) <= today
+            : a.due === "tomorrow" ? due(t) === addDays(today, 1)
+            : a.due === "this_week" ? due(t) && due(t) >= today && due(t) <= week
+            : !t.dueDate,
+          );
+        }
+        if (a.shared === "with_me") tasks = tasks.filter((t) => t.sharedWithMe);
+        if (a.shared === "by_me") tasks = tasks.filter((t) => !t.sharedWithMe && (t.members.length || t.pending.length));
+        if (a.search) {
+          const q = a.search.toLowerCase();
+          tasks = tasks.filter((t) => t.title.toLowerCase().includes(q) || t.notes.toLowerCase().includes(q));
+        }
+        tasks.sort((x, y) => {
+          if (x.dueDate && y.dueDate && x.dueDate !== y.dueDate) return x.dueDate < y.dueDate ? -1 : 1;
+          if (x.dueDate && !y.dueDate) return -1;
+          if (!x.dueDate && y.dueDate) return 1;
+          return y.priority - x.priority;
+        });
+        const limit = a.limit || 50;
+        return { today, count: tasks.length, tasks: tasks.slice(0, limit).map((t) => view(t, base, today)), ...(tasks.length > limit ? { more: tasks.length - limit } : {}) };
+      }),
+  );
+
+  server.registerTool(
+    "get_task",
+    {
+      title: "Open a task",
+      description: "Everything about one task: notes in full, checklist with item ids, people, link.",
+      inputSchema: { task_id: z.number().int().positive() },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    (a) => run(() => get(a.task_id)),
+  );
+
+  server.registerTool(
+    "create_task",
+    {
+      title: "Create a task",
+      description: "Create one task, optionally with notes, a checklist and people to share it with.",
+      inputSchema: newTask,
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    (a) => run(async () => ({ created: await get(await createOne(me, a as NewTask)) })),
+  );
+
+  server.registerTool(
+    "create_tasks",
+    {
+      title: "Create several tasks",
+      description:
+        "Create many tasks at once, e.g. from meeting notes, an email or a plan. Each task can go to its own domain and carry notes and a checklist.",
+      inputSchema: { tasks: z.array(z.object(newTask)).min(1).max(50) },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    (a) =>
+      run(async () => {
+        const created: unknown[] = [];
+        const failed: unknown[] = [];
+        for (const t of a.tasks) {
+          try {
+            const id = await createOne(me, t as NewTask);
+            created.push({ id, title: t.title });
+          } catch (e) {
+            if (!(e instanceof AppError)) throw e;
+            failed.push({ title: t.title, error: e.message });
+          }
+        }
+        return { created, ...(failed.length ? { failed } : {}) };
+      }),
+  );
+
+  server.registerTool(
+    "update_task",
+    {
+      title: "Update a task",
+      description:
+        "Change a task's title, notes (replaces them; use add_to_task to append), due date (null clears it), priority, status, or move it to another domain.",
+      inputSchema: {
+        task_id: z.number().int().positive(),
+        title: z.string().min(1).max(300).optional(),
+        notes: z.string().max(5000).optional(),
+        due_date: date.nullable().optional(),
+        priority: priority.optional(),
+        status: status.optional(),
+        domain: domainRef.optional().describe("Move the task to this domain"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (a) =>
+      run(async () => {
+        await core.updateTask(me.id, a.task_id, {
+          title: a.title,
+          notes: a.notes,
+          dueDate: a.due_date,
+          priority: a.priority ? PRIORITY.indexOf(a.priority) : undefined,
+          status: a.status,
+          domainId: a.domain ? await core.resolveDomain(me.id, a.domain) : undefined,
+        });
+        return { updated: await get(a.task_id) };
+      }),
+  );
+
+  server.registerTool(
+    "complete_task",
+    {
+      title: "Complete a task",
+      description: "Mark a task done (or reopen it with done=false).",
+      inputSchema: { task_id: z.number().int().positive(), done: z.boolean().optional().describe("Default true") },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (a) =>
+      run(async () => {
+        await core.updateTask(me.id, a.task_id, { status: a.done === false ? "todo" : "done" });
+        return { task: await get(a.task_id) };
+      }),
+  );
+
+  server.registerTool(
+    "add_to_task",
+    {
+      title: "Add to a task",
+      description:
+        "Attach content to a task: append text to its notes (summaries, links, drafts from the conversation), add checklist items, and tick or untick checklist items by id.",
+      inputSchema: {
+        task_id: z.number().int().positive(),
+        note: z.string().min(1).max(5000).optional().describe("Text to append to the notes"),
+        checklist: z.array(z.string().min(1).max(300)).max(30).optional().describe("New checklist items"),
+        check: z.array(z.number().int().positive()).max(50).optional().describe("Checklist item ids to tick"),
+        uncheck: z.array(z.number().int().positive()).max(50).optional().describe("Checklist item ids to untick"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    (a) =>
+      run(async () => {
+        await core.getTask(me.id, a.task_id);
+        if (a.note) await core.appendNotes(me.id, a.task_id, a.note);
+        for (const item of a.checklist || []) await core.addSubtask(me.id, a.task_id, item);
+        for (const id of a.check || []) await core.updateSubtask(me.id, id, { done: true });
+        for (const id of a.uncheck || []) await core.updateSubtask(me.id, id, { done: false });
+        return { task: await get(a.task_id) };
+      }),
+  );
+
+  server.registerTool(
+    "share",
+    {
+      title: "Share a task or domain",
+      description:
+        "Share one task, or a whole domain (every task in it), with someone by email. People without an account see it when they sign up with that email; they also get an email.",
+      inputSchema: {
+        email: z.string().email(),
+        task_id: z.number().int().positive().optional(),
+        domain: domainRef.optional().describe("Share this whole domain instead of one task"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    },
+    (a) =>
+      run(async () => {
+        if (!a.task_id && !a.domain) throw new AppError(400, "Give task_id or domain.");
+        const r = a.task_id
+          ? await core.share(me, "task", a.task_id, a.email)
+          : await core.share(me, "domain", await core.resolveDomain(me.id, a.domain), a.email);
+        return { shared: true, with: r.email, invitedWithoutAccount: r.pending };
+      }),
+  );
+
+  server.registerTool(
+    "create_domain",
+    {
+      title: "Create a domain",
+      description: "Create a new domain (a project or area of life) to group tasks.",
+      inputSchema: {
+        name: z.string().min(1).max(60),
+        color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe("Hex colour like #5b5cf0"),
+        icon: z.string().max(8).optional().describe("One emoji"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    (a) => run(async () => ({ created: { id: await core.createDomain(me.id, a), name: a.name } })),
+  );
+
+  server.registerTool(
+    "delete_task",
+    {
+      title: "Delete a task",
+      description: "Delete a task for everyone it is shared with. Cannot be undone; confirm with the user first.",
+      inputSchema: { task_id: z.number().int().positive() },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    (a) =>
+      run(async () => {
+        const t = await core.getTask(me.id, a.task_id);
+        await core.deleteTask(me.id, a.task_id);
+        return { deleted: { id: t.id, title: t.title } };
+      }),
+  );
+
+  return server;
+}
+
+export const mcpRouter = Router();
+
+function cors(res: Response) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, mcp-protocol-version, mcp-session-id, last-event-id");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Expose-Headers", "WWW-Authenticate, mcp-session-id");
+}
+
+mcpRouter.options("/mcp", (_req, res) => {
+  cors(res);
+  res.status(204).end();
+});
+
+mcpRouter.all("/mcp", express.json({ limit: "1mb" }), async (req, res, next) => {
+  try {
+    cors(res);
+    const user = await bearerUser(req);
+    if (!user) {
+      res.setHeader("WWW-Authenticate", `Bearer resource_metadata="${resourceMetadataUrl(req)}", scope="tasks"`);
+      return res.status(401).json({ error: "unauthorized", error_description: "Connect I'm busy in Claude to get a token." });
+    }
+    if (req.method !== "POST") return res.status(405).setHeader("Allow", "POST").json({ error: "Use POST" });
+    const server = buildServer(user, req);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on("close", () => {
+      void transport.close();
+      void server.close();
+    });
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  } catch (e) {
+    next(e);
+  }
+});
