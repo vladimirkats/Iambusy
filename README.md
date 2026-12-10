@@ -1,0 +1,32 @@
+# Avi Tasks
+
+One place to see every domain (Codeport, other projects, personal) and every task in it — and to share tasks with the people you work with.
+
+- **Overview** — a card per domain: open, in progress, overdue, done, progress bar and what's next.
+- **Today** — Apple Reminders–style list across all domains: overdue, today, in progress, next 7 days.
+- **Domain board** — Trello-style To do / In progress / Done, drag and drop on desktop.
+- **Sharing** — share a single task or a whole domain by email. People without an account see it as soon as they sign up with that email.
+- **Sign in** — email + password, or a one-time code by email (when SMTP is set).
+- Installable on phones (PWA), light and dark themes.
+
+## Run locally
+
+```bash
+npm install
+npm run dev        # http://localhost:8080
+```
+
+Data is kept in SQLite at `data/tasks.db`. On Google Cloud Run, Codeport keeps this file safe with Litestream (streamed to Cloud Storage, restored on restart).
+
+## Configuration (all optional)
+
+| Variable | What it does |
+|---|---|
+| `SMTP_USER`, `SMTP_PASS` | Turns on email sign-in codes and share emails. Gmail: your address and a Google App password. |
+| `SMTP_HOST`, `SMTP_PORT` | Defaults to `smtp.gmail.com:465`. |
+| `MAIL_FROM` | Sender, e.g. `Avi Tasks <tasks@example.com>`. |
+| `APP_URL` | Public address, used as the link in share emails. |
+
+## Stack
+
+Node.js 22, Express 5, TypeScript, better-sqlite3, vanilla JS front end (no build step).

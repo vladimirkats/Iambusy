@@ -1,0 +1,774 @@
+// Avi Tasks — web app (no build step). Talks to the JSON API under /api.
+
+const $app = document.getElementById("app");
+const $modal = document.getElementById("modal-root");
+const $toast = document.getElementById("toast");
+
+const S = {
+  me: null,
+  config: { emailLogin: false },
+  domains: [],
+  tasks: [],
+  boardTab: "todo",
+  showAllDone: false,
+  auth: { mode: "signin", step: "form", email: "" },
+  modal: null, // { kind, id }
+};
+
+// ---------- utils ----------
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body !== undefined ? { "Content-Type": "application/json" } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    credentials: "same-origin",
+  });
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (!res.ok) {
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+let toastTimer;
+function toast(msg, isErr = false) {
+  $toast.textContent = msg;
+  $toast.className = "show" + (isErr ? " err" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($toast.className = ""), 2600);
+}
+const fail = (e) => toast(e.message || "Something went wrong", true);
+
+const pad = (n) => String(n).padStart(2, "0");
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => ymd(new Date());
+const addDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return ymd(d); };
+const parseYmd = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+function nextMonday() { const d = new Date(); const add = ((8 - d.getDay()) % 7) || 7; d.setDate(d.getDate() + add); return ymd(d); }
+
+function fmtDue(s) {
+  if (!s) return "";
+  const t = today();
+  if (s === t) return "Today";
+  if (s === addDays(1)) return "Tomorrow";
+  if (s === addDays(-1)) return "Yesterday";
+  const d = parseYmd(s);
+  const diff = Math.round((d - parseYmd(t)) / 86400000);
+  const opts = diff > 0 && diff < 7 ? { weekday: "long" } : { weekday: "short", day: "numeric", month: "short" };
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
+  return d.toLocaleDateString("en-GB", opts);
+}
+const dueClass = (t) => (!t.dueDate || t.status === "done" ? "" : t.dueDate < today() ? "over" : t.dueDate === today() ? "today" : "");
+
+const PALETTE = ["#5b5cf0", "#22a06b", "#e5484d", "#e08a00", "#0e9fb8", "#d6409f", "#8e4ec6", "#3e63dd", "#6b7280", "#12a594"];
+function colorFor(str) { let h = 0; for (const c of String(str)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; }
+const initials = (name) => String(name || "?").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+const avatar = (u, cls = "") => `<span class="avatar ${cls}" style="--c:${colorFor(u.email || u.name)}" title="${esc(u.name)}${u.email ? " · " + esc(u.email) : ""}">${esc(initials(u.name))}</span>`;
+const pendingAvatar = (email, cls = "") => `<span class="avatar pending ${cls}" title="${esc(email)} (invited)">${esc(email[0].toUpperCase())}</span>`;
+
+const I = {
+  home: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>',
+  today: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 16 2 2 4-4"/></svg>',
+  people: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  user: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>',
+  plus: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  plusSm: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg>',
+  x: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  share: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>',
+  gear: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  back: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>',
+  trash: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>',
+  cal: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M3 10h18"/></svg>',
+  list: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m3 7 2 2 4-4M3 17l2 2 4-4M13 6h8M13 18h8"/></svg>',
+  sun: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  moon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+};
+
+const STATUS = { todo: "To do", doing: "In progress", done: "Done" };
+const STATUS_COLOR = { todo: "var(--faint)", doing: "var(--accent)", done: "var(--ok)" };
+const PRIO = ["None", "Low", "Medium", "High"];
+
+// ---------- routing ----------
+function route() {
+  const h = location.hash.replace(/^#\/?/, "");
+  const [a, b] = h.split("/");
+  if (a === "d" && b) return { name: "domain", id: Number(b) };
+  if (["today", "shared"].includes(a)) return { name: a };
+  return { name: "overview" };
+}
+const go = (hash) => { if (location.hash !== hash) location.hash = hash; else render(); };
+window.addEventListener("hashchange", () => { S.showAllDone = false; render(); window.scrollTo(0, 0); });
+
+// ---------- data ----------
+async function load() {
+  const [domains, tasks] = await Promise.all([api("GET", "/api/domains"), api("GET", "/api/tasks")]);
+  S.domains = domains;
+  S.tasks = tasks;
+}
+async function refresh(opts = {}) {
+  try {
+    await load();
+    const a = document.activeElement;
+    const typing = a && $app.contains(a) && (a.tagName === "INPUT" || a.tagName === "TEXTAREA") && a.value;
+    if (!(opts.quiet && typing)) render();
+    if (opts.modal && S.modal) renderModal();
+  } catch (e) {
+    if (e.status === 401) { S.me = null; render(); }
+  }
+}
+
+const domainById = (id) => S.domains.find((d) => d.id === id);
+const taskById = (id) => S.tasks.find((t) => t.id === id);
+const open = (t) => t.status !== "done";
+function sortTasks(list) {
+  return [...list].sort((a, b) => {
+    if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate < b.dueDate ? -1 : 1;
+    if (a.dueDate && !b.dueDate) return -1;
+    if (!a.dueDate && b.dueDate) return 1;
+    if (a.priority !== b.priority) return b.priority - a.priority;
+    return a.position - b.position;
+  });
+}
+function counts() {
+  const t = today();
+  const o = S.tasks.filter(open);
+  const weekAgo = Date.now() - 7 * 86400000;
+  return {
+    overdue: o.filter((x) => x.dueDate && x.dueDate < t).length,
+    today: o.filter((x) => x.dueDate === t).length,
+    doing: o.filter((x) => x.status === "doing").length,
+    doneWeek: S.tasks.filter((x) => x.status === "done" && x.completedAt && Date.parse(x.completedAt) > weekAgo).length,
+    shared: S.tasks.filter((x) => x.sharedWithMe && open(x)).length,
+  };
+}
+
+// ---------- auth screen ----------
+function renderAuth() {
+  const a = S.auth;
+  let body;
+  if (a.step === "code") {
+    body = `
+      <p class="auth-sub">We sent a 6-digit code to <b>${esc(a.email)}</b>.</p>
+      <form data-form="code-verify">
+        <label class="field"><input class="input code-input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" required autofocus></label>
+        <div class="form-error"></div>
+        <button class="btn primary block" type="submit">Sign in</button>
+      </form>
+      <div class="or">or</div>
+      <button class="btn ghost block" data-act="auth-back">Use another way</button>`;
+  } else {
+    const reg = a.mode === "register";
+    body = `
+      <p class="auth-sub">Every domain, every task — one place.</p>
+      <div class="tabs">
+        <button class="${reg ? "" : "on"}" data-act="auth-mode" data-mode="signin">Sign in</button>
+        <button class="${reg ? "on" : ""}" data-act="auth-mode" data-mode="register">Create account</button>
+      </div>
+      <form data-form="${reg ? "register" : "login"}">
+        ${reg ? `<label class="field"><span>Your name</span><input class="input" name="name" autocomplete="name" placeholder="Avi" required></label>` : ""}
+        <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" value="${esc(a.email)}" required></label>
+        <label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="${reg ? "new-password" : "current-password"}" minlength="${reg ? 8 : 1}" ${reg ? 'placeholder="At least 8 characters"' : ""} required></label>
+        <div class="form-error"></div>
+        <button class="btn primary block" type="submit">${reg ? "Create account" : "Sign in"}</button>
+      </form>
+      ${S.config.emailLogin ? `<div class="or">or</div><button class="btn block" data-act="code-request">✉️ Email me a sign-in code</button>` : ""}`;
+  }
+  $app.innerHTML = `<div class="auth"><div class="auth-card"><div class="auth-brand"><div class="logo-mark"></div>Avi Tasks</div>${body}</div></div>`;
+}
+
+async function submitAuth(form) {
+  const f = Object.fromEntries(new FormData(form));
+  const errEl = form.querySelector(".form-error");
+  const btn = form.querySelector("button[type=submit]");
+  errEl.textContent = "";
+  btn.disabled = true;
+  try {
+    const kind = form.dataset.form;
+    if (kind === "login") await api("POST", "/api/auth/login", { email: f.email, password: f.password });
+    if (kind === "register") await api("POST", "/api/auth/register", f);
+    if (kind === "code-verify") await api("POST", "/api/auth/code/verify", { email: S.auth.email, code: f.code });
+    await boot();
+  } catch (e) {
+    errEl.textContent = e.message;
+    btn.disabled = false;
+  }
+}
+
+async function requestCode() {
+  const emailEl = $app.querySelector("input[name=email]");
+  const email = (emailEl?.value || "").trim();
+  const errEl = $app.querySelector(".form-error");
+  if (!email || !emailEl.checkValidity()) { errEl.textContent = "Type your email first."; emailEl?.focus(); return; }
+  try {
+    await api("POST", "/api/auth/code/request", { email });
+    S.auth = { ...S.auth, email, step: "code" };
+    renderAuth();
+  } catch (e) { errEl.textContent = e.message; }
+}
+
+// ---------- shell ----------
+function render() {
+  if (!S.me) return renderAuth();
+  const r = route();
+  const c = counts();
+  const view =
+    r.name === "today" ? viewToday() : r.name === "shared" ? viewShared() : r.name === "domain" ? viewDomain(r.id) : viewOverview();
+
+  const ownDomains = S.domains;
+  const openIn = (d) => S.tasks.filter((t) => t.domainId === d.id && open(t)).length;
+  $app.innerHTML = `
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="logo-mark"></div>Avi Tasks</div>
+      <nav class="nav">
+        <button class="nav-item ${r.name === "overview" ? "on" : ""}" data-go="#/">${I.home}Overview</button>
+        <button class="nav-item ${r.name === "today" ? "on" : ""}" data-go="#/today">${I.today}Today<span class="count ${c.overdue ? "alert" : ""}">${c.today + c.overdue || ""}</span></button>
+        <button class="nav-item ${r.name === "shared" ? "on" : ""}" data-go="#/shared">${I.people}Shared<span class="count">${c.shared || ""}</span></button>
+      </nav>
+      <div class="nav-label">Domains <button class="icon-btn" data-act="domain-new" title="New domain">${I.plusSm}</button></div>
+      <div class="nav-domains nav">
+        ${ownDomains.map((d) => `<button class="nav-item ${r.name === "domain" && r.id === d.id ? "on" : ""}" data-go="#/d/${d.id}"><span class="dot" style="background:${esc(d.color)}"></span><span class="name">${esc(d.icon ? d.icon + " " : "")}${esc(d.name)}</span>${d.role === "member" || d.members.length ? `<span class="muted" title="Shared">${I.people.replace(/20/g, "14")}</span>` : ""}<span class="count">${openIn(d) || ""}</span></button>`).join("")}
+      </div>
+      <div class="sidebar-foot">
+        <button class="me-btn" data-act="account">${avatar(S.me, "lg")}<span class="who"><b>${esc(S.me.name)}</b><small>${esc(S.me.email)}</small></span></button>
+        <button class="icon-btn" data-act="theme-toggle" title="Theme">${document.documentElement.dataset.theme === "dark" ? I.sun : I.moon}</button>
+      </div>
+    </aside>
+    <main class="main">${view}</main>
+  </div>
+  <button class="fab" data-act="task-new" aria-label="New task">${I.plus}</button>
+  <nav class="tabbar">
+    <button class="${r.name === "overview" || r.name === "domain" ? "on" : ""}" data-go="#/">${I.home}Overview</button>
+    <button class="${r.name === "today" ? "on" : ""}" data-go="#/today">${I.today}Today${c.overdue + c.today ? `<span class="badge">${c.overdue + c.today}</span>` : ""}</button>
+    <button class="${r.name === "shared" ? "on" : ""}" data-go="#/shared">${I.people}Shared</button>
+    <button data-act="account">${I.user}Account</button>
+  </nav>`;
+}
+
+function topbar(title, sub = "", actions = "", back = false) {
+  return `<header class="topbar">${back ? `<button class="icon-btn mobile-only" data-go="#/" aria-label="Back">${I.back}</button>` : ""}<div style="min-width:0"><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ""}</div><div class="actions">${actions}</div></header>`;
+}
+
+// ---------- task rows & cards ----------
+function metaHtml(t, { showDomain = true } = {}) {
+  const parts = [];
+  if (showDomain) parts.push(`<span class="chip" style="--c:${esc(t.domainColor)}"><span>${esc(t.domainName)}</span></span>`);
+  if (t.status === "doing" && showDomain) parts.push(`<span class="chip doing">In progress</span>`);
+  if (t.dueDate) parts.push(`<span class="due ${dueClass(t)}">${I.cal} ${esc(fmtDue(t.dueDate))}</span>`);
+  if (t.subtasks.length) parts.push(`<span>${I.list} ${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length}</span>`);
+  const people = [...t.members.filter((m) => m.id !== S.me.id).map((m) => avatar(m, "sm")), ...t.pending.map((e) => pendingAvatar(e, "sm"))];
+  if (t.sharedWithMe) parts.push(`<span>from ${esc(t.creator.name)}</span>`);
+  if (people.length) parts.push(`<span class="stack">${people.join("")}</span>`);
+  return parts.length ? `<div class="meta">${parts.join("")}</div>` : "";
+}
+const prioMark = (t) => (t.priority ? `<span class="prio">${"!".repeat(t.priority)}</span> ` : "");
+const checkBtn = (t) => `<button class="check ${t.status === "done" ? "on" : ""}" data-act="toggle" data-id="${t.id}" aria-label="Complete">${I.check}</button>`;
+
+function row(t, opts) {
+  return `<div class="trow ${t.status === "done" ? "done" : ""}" data-open="${t.id}">${checkBtn(t)}<div class="body"><div class="title">${prioMark(t)}${esc(t.title)}</div>${metaHtml(t, opts)}</div></div>`;
+}
+function card(t) {
+  return `<div class="card ${t.status === "done" ? "done" : ""}" data-open="${t.id}" data-id="${t.id}" draggable="true">${checkBtn(t)}<div class="body"><div class="title">${prioMark(t)}${esc(t.title)}</div>${metaHtml(t, { showDomain: false })}</div></div>`;
+}
+function group(title, list, cls = "", opts) {
+  if (!list.length) return "";
+  return `<section class="list-group"><h3 class="${cls}">${title} <span class="n">${list.length}</span></h3><div class="list">${list.map((t) => row(t, opts)).join("")}</div></section>`;
+}
+
+// ---------- views ----------
+function greeting() {
+  const h = new Date().getHours();
+  return h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+}
+
+function viewOverview() {
+  const c = counts();
+  const t = today();
+  const dateStr = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+  const cards = S.domains.map((d) => {
+    const all = S.tasks.filter((x) => x.domainId === d.id);
+    const o = all.filter(open);
+    const done = all.length - o.length;
+    const over = o.filter((x) => x.dueDate && x.dueDate < t).length;
+    const doing = o.filter((x) => x.status === "doing").length;
+    const pct = all.length ? Math.round((done / all.length) * 100) : 0;
+    const next = sortTasks(o).slice(0, 3);
+    const people = [d.owner, ...d.members].filter((u) => u.id !== S.me.id);
+    return `<button class="domain-card" style="--c:${esc(d.color)}" data-go="#/d/${d.id}">
+      <div class="dc-head"><div class="dc-icon">${esc(d.icon || d.name[0].toUpperCase())}</div><div class="dc-name">${esc(d.name)}</div>${people.length ? `<span class="stack">${people.slice(0, 4).map((u) => avatar(u, "sm")).join("")}</span>` : ""}</div>
+      <div class="dc-nums"><span><b>${o.length}</b>open</span><span><b>${doing}</b>in progress</span>${over ? `<span class="alert"><b>${over}</b>overdue</span>` : ""}<span style="margin-left:auto"><b>${done}</b>done</span></div>
+      <div class="progress"><i style="width:${pct}%"></i></div>
+      <div class="dc-next">${next.length ? next.map((x) => `<div class="row"><span class="dot" style="background:${STATUS_COLOR[x.status]};border-radius:50%;width:7px;height:7px"></span><span class="tt">${esc(x.title)}</span>${x.dueDate ? `<span class="meta" style="margin:0"><span class="due ${dueClass(x)}">${esc(fmtDue(x.dueDate))}</span></span>` : ""}</div>`).join("") : `<div class="dc-empty">Nothing open — nice.</div>`}</div>
+    </button>`;
+  });
+  return `${topbar(`<span class="t">${greeting()}, ${esc(S.me.name.split(" ")[0])}</span>`, dateStr, `<button class="btn primary desktop-only" data-act="task-new">${I.plusSm} New task</button>`)}
+  <div class="content">
+    <div class="stats">
+      <button class="stat ${c.overdue ? "alert" : ""}" data-go="#/today"><div class="n">${c.overdue}</div><div class="l">Overdue</div></button>
+      <button class="stat" data-go="#/today"><div class="n">${c.today}</div><div class="l">Due today</div></button>
+      <div class="stat"><div class="n">${c.doing}</div><div class="l">In progress</div></div>
+      <div class="stat good"><div class="n">${c.doneWeek}</div><div class="l">Done this week</div></div>
+    </div>
+    <h2 class="section-title">Domains</h2>
+    <div class="domain-grid">${cards.join("")}<button class="add-card" data-act="domain-new">${I.plus}&nbsp; New domain</button></div>
+  </div>`;
+}
+
+function quickAdd(defaultDomain, defaultDate) {
+  const opts = S.domains.map((d) => `<option value="${d.id}" ${d.id === defaultDomain ? "selected" : ""}>${esc(d.name)}</option>`).join("");
+  return `<form class="quick-add" data-form="quick-add">
+    <input class="input" name="title" placeholder="Add a task…" autocomplete="off" required>
+    <select class="select" name="domainId" aria-label="Domain">${opts}</select>
+    <input class="input" type="date" name="dueDate" value="${defaultDate || ""}" aria-label="Due date">
+    <button class="btn primary" type="submit">${I.plusSm} Add</button>
+  </form>`;
+}
+
+function viewToday() {
+  const t = today();
+  const week = addDays(7);
+  const o = S.tasks.filter(open);
+  const overdue = sortTasks(o.filter((x) => x.dueDate && x.dueDate < t));
+  const tod = sortTasks(o.filter((x) => x.dueDate === t));
+  const upcoming = sortTasks(o.filter((x) => x.dueDate && x.dueDate > t && x.dueDate <= week));
+  const doingNoDate = sortTasks(o.filter((x) => !x.dueDate && x.status === "doing"));
+  const doneToday = S.tasks.filter((x) => x.status === "done" && x.completedAt && ymd(new Date(x.completedAt)) === t);
+  const empty = !overdue.length && !tod.length && !upcoming.length && !doingNoDate.length;
+  const dateStr = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+  return `${topbar('<span class="t">Today</span>', dateStr)}
+  <div class="content">
+    ${quickAdd(S.domains[0]?.id, t)}
+    ${group("Overdue", overdue, "alert")}
+    ${group("Today", tod)}
+    ${group("In progress", doingNoDate)}
+    ${group("Next 7 days", upcoming)}
+    ${empty ? `<div class="empty"><div class="big">🌤️</div>Nothing due. Add a task above or enjoy the calm.</div>` : ""}
+    ${group("Completed today", doneToday)}
+  </div>`;
+}
+
+function viewShared() {
+  const withMe = sortTasks(S.tasks.filter((x) => x.sharedWithMe && open(x)));
+  const byMe = sortTasks(S.tasks.filter((x) => !x.sharedWithMe && open(x) && (x.members.length || x.pending.length)));
+  const sharedDomains = S.domains.filter((d) => d.role === "member" || d.members.length || d.pending.length);
+  const domainsHtml = sharedDomains.length
+    ? `<section class="list-group"><h3>Shared domains <span class="n">${sharedDomains.length}</span></h3><div class="list">${sharedDomains.map((d) => {
+        const people = [d.owner, ...d.members].filter((u) => u.id !== S.me.id);
+        return `<div class="trow" data-go="#/d/${d.id}"><span class="dot" style="background:${esc(d.color)};margin-top:6px"></span><div class="body"><div class="title">${esc(d.name)}</div><div class="meta">${d.role === "member" ? `owner: ${esc(d.owner.name)}` : "you own it"}<span class="stack">${people.map((u) => avatar(u, "sm")).join("")}${d.pending.map((e) => pendingAvatar(e, "sm")).join("")}</span></div></div></div>`;
+      }).join("")}</div></section>`
+    : "";
+  const none = !withMe.length && !byMe.length && !sharedDomains.length;
+  return `${topbar('<span class="t">Shared</span>', "Tasks and domains you share with other people")}
+  <div class="content">
+    ${group("Shared with me", withMe)}
+    ${group("I shared", byMe)}
+    ${domainsHtml}
+    ${none ? `<div class="empty"><div class="big">🤝</div>Open a task or a domain and tap <b>Share</b> to work on it together.</div>` : ""}
+  </div>`;
+}
+
+function viewDomain(id) {
+  const d = domainById(id);
+  if (!d) return `${topbar("Not found", "", "", true)}<div class="content"><div class="empty">This domain doesn't exist or isn't shared with you.</div></div>`;
+  const all = S.tasks.filter((x) => x.domainId === id && !x.sharedWithMe);
+  const byStatus = (s) => all.filter((x) => x.status === s).sort((a, b) => a.position - b.position || a.id - b.id);
+  const people = [d.owner, ...d.members].filter((u) => u.id !== S.me.id);
+  const doneList = byStatus("done").sort((a, b) => (b.completedAt || "").localeCompare(a.completedAt || ""));
+  const doneShown = S.showAllDone ? doneList : doneList.slice(0, 12);
+  const col = (s, list, extra = "") => `
+    <div class="col ${S.boardTab === s ? "active" : ""}" data-col="${s}">
+      <div class="col-head"><span class="bullet" style="background:${STATUS_COLOR[s]}"></span>${STATUS[s]} <span class="n">${list.length}</span></div>
+      ${s !== "done" ? `<form class="col-add" data-form="col-add" data-status="${s}"><input class="input" name="title" placeholder="+ Add to ${STATUS[s].toLowerCase()}" autocomplete="off"></form>` : ""}
+      <div class="cards">${list.map(card).join("")}</div>${extra}
+    </div>`;
+  const moreDone = doneList.length > 12 ? `<button class="show-more" data-act="more-done">${S.showAllDone ? "Show fewer" : `Show all ${doneList.length}`}</button>` : "";
+  const sub = d.role === "member" ? `Shared by ${esc(d.owner.name)}` : people.length || d.pending.length ? `Shared with ${people.length + d.pending.length}` : "Only you";
+  return `${topbar(
+    `<span class="dot" style="background:${esc(d.color)};width:14px;height:14px"></span><span class="t">${esc(d.icon ? d.icon + " " : "")}${esc(d.name)}</span>`,
+    sub,
+    `<span class="stack desktop-only">${people.map((u) => avatar(u)).join("")}${d.pending.map((e) => pendingAvatar(e)).join("")}</span>
+     <button class="btn" data-act="domain-edit" data-id="${d.id}">${I.share}<span class="desktop-only">Share</span></button>
+     <button class="icon-btn" data-act="domain-edit" data-id="${d.id}" title="Settings">${I.gear}</button>`,
+    true,
+  )}
+  <div class="content">
+    <div class="seg seg-mobile">${["todo", "doing", "done"].map((s) => `<button class="${S.boardTab === s ? "on" : ""}" data-act="board-tab" data-tab="${s}">${STATUS[s]} · ${byStatus(s).length}</button>`).join("")}</div>
+    <div class="board" data-domain="${d.id}">
+      ${col("todo", byStatus("todo"))}
+      ${col("doing", byStatus("doing"))}
+      ${col("done", doneShown, moreDone)}
+    </div>
+  </div>`;
+}
+
+// ---------- modals ----------
+function showModal(html, cls = "") {
+  $modal.innerHTML = `<div class="overlay" data-overlay><div class="sheet ${cls}" role="dialog" aria-modal="true">${html}</div></div>`;
+}
+function closeModal() {
+  S.modal = null;
+  $modal.innerHTML = "";
+}
+function renderModal() {
+  const m = S.modal;
+  if (!m) return;
+  if (m.kind === "task") return taskModal(m.id);
+  if (m.kind === "domain") return domainModal(m.id);
+}
+
+const sheetHead = (title) => `<div class="sheet-head"><h2>${title}</h2><button class="icon-btn" data-act="close" aria-label="Close">${I.x}</button></div>`;
+
+function dateChips(cur) {
+  const chips = [["Today", today()], ["Tomorrow", addDays(1)], ["Next week", nextMonday()]];
+  return chips.map(([l, v]) => `<button type="button" class="btn sm ${cur === v ? "primary" : ""}" data-act="set-due" data-due="${v}">${l}</button>`).join("");
+}
+
+function taskModal(id) {
+  const t = taskById(id);
+  if (!t) { closeModal(); return; }
+  const canMove = !t.sharedWithMe;
+  const domainOpts = S.domains.map((d) => `<option value="${d.id}" ${d.id === t.domainId ? "selected" : ""}>${esc(d.name)}</option>`).join("");
+  const people = t.members.map((u) => `<div class="person">${avatar(u, "lg")}<div class="who"><b>${esc(u.name)}${u.id === S.me.id ? " (you)" : ""}</b><small>${esc(u.email)}</small></div><button class="icon-btn" data-act="task-unshare" data-user="${u.id}" title="Remove">${I.x}</button></div>`).join("");
+  const pending = t.pending.map((e) => `<div class="person">${pendingAvatar(e, "lg")}<div class="who"><b>${esc(e)}</b><small>Invited — sees it after signing up</small></div><button class="icon-btn" data-act="task-unshare-pending" data-email="${esc(e)}" title="Cancel invite">${I.x}</button></div>`).join("");
+  const d = domainById(t.domainId);
+  const domainPeople = d ? [d.owner, ...d.members].filter((u) => u.id !== S.me.id) : [];
+  showModal(`
+    ${sheetHead(`<span class="chip" style="--c:${esc(t.domainColor)}"><span>${esc(t.domainName)}</span></span>`)}
+    <div class="sheet-body">
+      <textarea class="title-input" rows="1" data-field="title" maxlength="300">${esc(t.title)}</textarea>
+      <div class="prop"><div class="k">Status</div><div class="seg">${["todo", "doing", "done"].map((s) => `<button class="${t.status === s ? "on s-" + s : ""}" data-act="set-status" data-status="${s}">${STATUS[s]}</button>`).join("")}</div></div>
+      <div class="prop"><div class="k">Due</div><div class="date-row"><input class="input" type="date" data-field="dueDate" value="${t.dueDate || ""}">${dateChips(t.dueDate)}${t.dueDate ? `<button class="btn sm ghost" data-act="set-due" data-due="">Clear</button>` : ""}</div></div>
+      <div class="prop"><div class="k">Priority</div><div class="seg">${PRIO.map((p, i) => `<button class="${t.priority === i ? "on p" + i : ""}" data-act="set-prio" data-prio="${i}">${p}</button>`).join("")}</div></div>
+      ${canMove ? `<div class="prop"><div class="k">Domain</div><select class="select" data-field="domainId" style="height:36px">${domainOpts}</select></div>` : ""}
+      <div class="block-title">Notes</div>
+      <textarea class="textarea" data-field="notes" placeholder="Add details, links…" maxlength="5000">${esc(t.notes)}</textarea>
+      <div class="block-title">Checklist ${t.subtasks.length ? `<span class="muted">${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length}</span>` : ""}</div>
+      ${t.subtasks.map((s) => `<div class="sub-item ${s.done ? "done" : ""}"><button class="check ${s.done ? "on" : ""}" data-act="sub-toggle" data-sub="${s.id}" data-done="${s.done ? 1 : 0}">${I.check}</button><input value="${esc(s.title)}" data-sub-title="${s.id}" maxlength="300"><button class="icon-btn" data-act="sub-del" data-sub="${s.id}" title="Delete">${I.x}</button></div>`).join("")}
+      <form class="share-row" data-form="sub-add"><input class="input" name="title" placeholder="Add an item" autocomplete="off"><button class="btn" type="submit">Add</button></form>
+      <div class="block-title">${I.people.replace(/20/g, "15")} People</div>
+      ${domainPeople.length && !t.sharedWithMe ? `<div class="note" style="margin-bottom:8px">Everyone in <b>${esc(t.domainName)}</b> already sees this task.</div>` : ""}
+      ${people}${pending}
+      <form class="share-row" data-form="task-share"><input class="input" name="email" type="email" placeholder="Share with — email address" autocomplete="email" required><button class="btn primary" type="submit">Share</button></form>
+    </div>
+    <div class="sheet-foot"><span class="grow">Created by ${esc(t.creator.name)}${t.completedAt && t.status === "done" ? ` · done ${esc(new Date(t.completedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short" }))}` : ""}</span>
+      ${t.sharedWithMe && t.creator.id !== S.me.id ? `<button class="btn sm" data-act="task-leave">Remove from my list</button>` : `<button class="btn sm danger" data-act="task-delete">${I.trash} Delete</button>`}
+    </div>`);
+  autoGrow($modal.querySelector(".title-input"));
+}
+
+function newTaskModal(defaults = {}) {
+  const r = route();
+  const dId = defaults.domainId || (r.name === "domain" ? r.id : S.domains[0]?.id);
+  const due = defaults.dueDate ?? (r.name === "today" ? today() : "");
+  S.modal = { kind: "new" };
+  showModal(`
+    ${sheetHead("New task")}
+    <form class="sheet-body" data-form="task-create">
+      <textarea class="title-input" name="title" rows="1" placeholder="What needs doing?" maxlength="300" required autofocus></textarea>
+      <div class="prop"><div class="k">Domain</div><select class="select" name="domainId" style="height:36px">${S.domains.map((d) => `<option value="${d.id}" ${d.id === dId ? "selected" : ""}>${esc(d.name)}</option>`).join("")}</select></div>
+      <div class="prop"><div class="k">Due</div><div class="date-row"><input class="input" type="date" name="dueDate" value="${due}">${[["Today", today()], ["Tomorrow", addDays(1)]].map(([l, v]) => `<button type="button" class="btn sm" data-act="form-due" data-due="${v}">${l}</button>`).join("")}</div></div>
+      <div class="prop"><div class="k">Priority</div><select class="select" name="priority" style="height:36px">${PRIO.map((p, i) => `<option value="${i}">${p}</option>`).join("")}</select></div>
+      <label class="field" style="margin-top:10px"><textarea class="textarea" name="notes" placeholder="Notes (optional)" maxlength="5000"></textarea></label>
+      <label class="field"><span>Share with (optional)</span><input class="input" name="share" type="email" placeholder="email@example.com"></label>
+      <button class="btn primary block" type="submit">Create task</button>
+    </form>`);
+  setTimeout(() => $modal.querySelector("textarea[name=title]")?.focus(), 50);
+}
+
+const EMOJI = ["", "🚀", "💼", "🏠", "💡", "📈", "🧪", "🎯", "🛠️", "🌍", "❤️", "📚"];
+function domainModal(id) {
+  const d = id ? domainById(id) : null;
+  const color = S.modal?.color || d?.color || PALETTE[S.domains.length % PALETTE.length];
+  const icon = S.modal?.icon ?? d?.icon ?? "";
+  const owner = !d || d.role === "owner";
+  const people = d
+    ? [d.owner, ...d.members].map((u) => {
+        const removable = (owner && u.id !== d.owner.id) || (!owner && u.id === S.me.id);
+        return `<div class="person">${avatar(u, "lg")}<div class="who"><b>${esc(u.name)}${u.id === S.me.id ? " (you)" : ""}</b><small>${esc(u.email)}${u.id === d.owner.id ? " · owner" : ""}</small></div>${removable ? `<button class="icon-btn" data-act="domain-unshare" data-user="${u.id}" title="${u.id === S.me.id ? "Leave" : "Remove"}">${I.x}</button>` : ""}</div>`;
+      }).join("") + d.pending.map((e) => `<div class="person">${pendingAvatar(e, "lg")}<div class="who"><b>${esc(e)}</b><small>Invited — sees it after signing up</small></div><button class="icon-btn" data-act="domain-unshare-pending" data-email="${esc(e)}" title="Cancel invite">${I.x}</button></div>`).join("")
+    : "";
+  showModal(`
+    ${sheetHead(d ? "Domain" : "New domain")}
+    <form class="sheet-body" data-form="domain-save">
+      <label class="field"><span>Name</span><input class="input" name="name" value="${esc(d?.name || "")}" placeholder="e.g. Codeport" maxlength="60" required></label>
+      <div class="field"><span class="k muted" style="font-size:13px;font-weight:600;display:block;margin-bottom:6px">Color</span><div class="colors">${PALETTE.map((c) => `<button type="button" class="${c === color ? "on" : ""}" style="--c:${c}" data-act="pick-color" data-color="${c}" aria-label="${c}"></button>`).join("")}</div></div>
+      <div class="field" style="margin-top:14px"><span class="k muted" style="font-size:13px;font-weight:600;display:block;margin-bottom:6px">Icon</span><div class="emoji-row">${EMOJI.map((e) => `<button type="button" class="${e === icon ? "on" : ""}" data-act="pick-icon" data-icon="${e}">${e || "Aa"}</button>`).join("")}</div></div>
+      <button class="btn primary block" type="submit" style="margin-top:18px">${d ? "Save" : "Create domain"}</button>
+    </form>
+    ${d ? `<div class="sheet-body"><div class="block-title">${I.people.replace(/20/g, "15")} People — everyone here sees all tasks in ${esc(d.name)}</div>${people}
+      <form class="share-row" data-form="domain-share"><input class="input" name="email" type="email" placeholder="Add person by email" autocomplete="email" required><button class="btn primary" type="submit">Share</button></form></div>
+      <div class="sheet-foot"><span class="grow"></span>${owner ? `<button class="btn sm danger" data-act="domain-delete">${I.trash} Delete domain</button>` : ""}</div>` : ""}`, "narrow");
+}
+
+function accountModal() {
+  S.modal = { kind: "account" };
+  const theme = (() => { try { return localStorage.getItem("theme") || "system"; } catch { return "system"; } })();
+  showModal(`
+    ${sheetHead("Account")}
+    <div class="sheet-body">
+      <div class="person" style="margin-bottom:12px">${avatar(S.me, "lg")}<div class="who"><b>${esc(S.me.name)}</b><small>${esc(S.me.email)}</small></div></div>
+      <form data-form="me-save">
+        <label class="field"><span>Name</span><input class="input" name="name" value="${esc(S.me.name)}" maxlength="60"></label>
+        <label class="field"><span>${S.me.hasPassword ? "New password" : "Set a password (optional)"}</span><input class="input" name="password" type="password" minlength="8" autocomplete="new-password" placeholder="At least 8 characters"></label>
+        <button class="btn primary block" type="submit">Save</button>
+      </form>
+      <div class="block-title">Theme</div>
+      <div class="seg">${["system", "light", "dark"].map((t) => `<button class="${theme === t ? "on" : ""}" data-act="set-theme" data-theme="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join("")}</div>
+      <div class="block-title">On your phone</div>
+      <div class="note">iPhone: open this site in Safari → Share → <b>Add to Home Screen</b>. Android: Chrome menu → <b>Install app</b>.</div>
+    </div>
+    <div class="sheet-foot"><span class="grow"></span><button class="btn sm" data-act="logout">Sign out</button></div>`, "narrow");
+}
+
+function autoGrow(el) {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = el.scrollHeight + "px";
+}
+
+function applyTheme(t) {
+  try { localStorage.setItem("theme", t); } catch {}
+  const dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+}
+
+// ---------- actions ----------
+async function patchTask(id, body, { rerenderModal = true } = {}) {
+  const t = taskById(id);
+  if (t) Object.assign(t, body); // optimistic
+  render();
+  if (rerenderModal && S.modal?.kind === "task") renderModal();
+  try {
+    await api("PATCH", `/api/tasks/${id}`, body);
+  } catch (e) { fail(e); }
+  await refresh({ modal: rerenderModal });
+}
+
+async function share(url, email) {
+  const r = await api("POST", url, { email });
+  toast(r.pending ? `Invited ${email} — they'll see it after signing up` : `Shared with ${email}`);
+}
+
+document.addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-act],[data-go],[data-open],[data-overlay]");
+  if (!el) return;
+  if (el.dataset.overlay !== undefined) { if (e.target === el) closeModal(); return; }
+  if (el.dataset.go && !e.target.closest("[data-act]")) { e.preventDefault(); return go(el.dataset.go); }
+  if (el.dataset.open && !e.target.closest("[data-act]")) { S.modal = { kind: "task", id: Number(el.dataset.open) }; return renderModal(); }
+  const act = el.dataset.act;
+  const m = S.modal;
+  try {
+    switch (act) {
+      case "auth-mode": S.auth.mode = el.dataset.mode; renderAuth(); break;
+      case "auth-back": S.auth.step = "form"; renderAuth(); break;
+      case "code-request": await requestCode(); break;
+      case "close": closeModal(); break;
+      case "toggle": {
+        const t = taskById(Number(el.dataset.id));
+        if (!t) break;
+        const done = t.status !== "done";
+        if (done) { el.classList.add("on", "pop"); await new Promise((r) => setTimeout(r, 260)); }
+        await patchTask(t.id, { status: done ? "done" : "todo", completedAt: done ? new Date().toISOString() : null }, { rerenderModal: false });
+        if (done) toast("Done ✓");
+        break;
+      }
+      case "task-new": newTaskModal(); break;
+      case "account": accountModal(); break;
+      case "theme-toggle": applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); render(); break;
+      case "set-theme": applyTheme(el.dataset.theme); accountModal(); render(); break;
+      case "logout": await api("POST", "/api/auth/logout", {}); closeModal(); S.me = null; S.auth = { mode: "signin", step: "form", email: "" }; location.hash = ""; render(); break;
+      case "board-tab": S.boardTab = el.dataset.tab; render(); break;
+      case "more-done": S.showAllDone = !S.showAllDone; render(); break;
+      case "domain-new": S.modal = { kind: "domain", id: null }; domainModal(null); break;
+      case "domain-edit": S.modal = { kind: "domain", id: Number(el.dataset.id) }; domainModal(S.modal.id); break;
+      case "pick-color": S.modal.color = el.dataset.color; S.modal.name = $modal.querySelector("input[name=name]")?.value; domainModal(m.id); if (S.modal.name !== undefined) $modal.querySelector("input[name=name]").value = S.modal.name; break;
+      case "pick-icon": S.modal.icon = el.dataset.icon; S.modal.name = $modal.querySelector("input[name=name]")?.value; domainModal(m.id); if (S.modal.name !== undefined) $modal.querySelector("input[name=name]").value = S.modal.name; break;
+      case "domain-delete": {
+        const d = domainById(m.id);
+        if (!confirm(`Delete “${d.name}” and all its tasks? This can't be undone.`)) break;
+        await api("DELETE", `/api/domains/${m.id}`);
+        closeModal(); location.hash = "#/"; await refresh(); toast("Domain deleted");
+        break;
+      }
+      case "domain-unshare": {
+        const uid = Number(el.dataset.user);
+        await api("DELETE", `/api/domains/${m.id}/members/${uid}`);
+        if (uid === S.me.id) { closeModal(); location.hash = "#/"; await refresh(); toast("You left the domain"); }
+        else await refresh({ modal: true });
+        break;
+      }
+      case "domain-unshare-pending": await api("DELETE", `/api/domains/${m.id}/pending`, { email: el.dataset.email }); await refresh({ modal: true }); break;
+      case "set-status": await patchTask(m.id, { status: el.dataset.status }); break;
+      case "set-prio": await patchTask(m.id, { priority: Number(el.dataset.prio) }); break;
+      case "set-due": await patchTask(m.id, { dueDate: el.dataset.due || null }); break;
+      case "form-due": $modal.querySelector("input[name=dueDate]").value = el.dataset.due; break;
+      case "sub-toggle": await api("PATCH", `/api/subtasks/${el.dataset.sub}`, { done: el.dataset.done !== "1" }); await refresh({ modal: true }); break;
+      case "sub-del": await api("DELETE", `/api/subtasks/${el.dataset.sub}`); await refresh({ modal: true }); break;
+      case "task-unshare": {
+        const uid = Number(el.dataset.user);
+        await api("DELETE", `/api/tasks/${m.id}/members/${uid}`);
+        if (uid === S.me.id) closeModal();
+        await refresh({ modal: true });
+        break;
+      }
+      case "task-unshare-pending": await api("DELETE", `/api/tasks/${m.id}/pending`, { email: el.dataset.email }); await refresh({ modal: true }); break;
+      case "task-leave": await api("DELETE", `/api/tasks/${m.id}/members/${S.me.id}`); closeModal(); await refresh(); toast("Removed from your list"); break;
+      case "task-delete": {
+        const t = taskById(m.id);
+        if (!confirm(`Delete “${t.title}”?`)) break;
+        await api("DELETE", `/api/tasks/${m.id}`);
+        closeModal(); await refresh(); toast("Task deleted");
+        break;
+      }
+    }
+  } catch (err) { fail(err); }
+});
+
+document.addEventListener("submit", async (e) => {
+  const form = e.target.closest("form[data-form]");
+  if (!form) return;
+  e.preventDefault();
+  const kind = form.dataset.form;
+  if (["login", "register", "code-verify"].includes(kind)) return submitAuth(form);
+  const f = Object.fromEntries(new FormData(form));
+  const btn = form.querySelector("button[type=submit]");
+  if (btn) btn.disabled = true;
+  try {
+    switch (kind) {
+      case "quick-add": {
+        if (!f.title.trim()) break;
+        await api("POST", "/api/tasks", { title: f.title, domainId: Number(f.domainId), dueDate: f.dueDate || null });
+        await refresh();
+        $app.querySelector(".quick-add input[name=title]")?.focus();
+        break;
+      }
+      case "col-add": {
+        if (!f.title.trim()) break;
+        await api("POST", "/api/tasks", { title: f.title, domainId: route().id, status: form.dataset.status });
+        const status = form.dataset.status;
+        await refresh();
+        $app.querySelector(`form[data-status=${status}] input`)?.focus();
+        break;
+      }
+      case "task-create": {
+        if (!f.title.trim()) break;
+        const r = await api("POST", "/api/tasks", { title: f.title, domainId: Number(f.domainId), dueDate: f.dueDate || null, priority: Number(f.priority), notes: f.notes });
+        if (f.share && f.share.trim()) await share(`/api/tasks/${r.id}/members`, f.share.trim());
+        closeModal(); await refresh(); toast("Task added");
+        break;
+      }
+      case "domain-save": {
+        const body = { name: f.name, color: S.modal.color || domainById(S.modal.id)?.color || PALETTE[S.domains.length % PALETTE.length], icon: S.modal.icon ?? domainById(S.modal.id)?.icon ?? "" };
+        if (S.modal.id) { await api("PATCH", `/api/domains/${S.modal.id}`, body); await refresh({ modal: true }); toast("Saved"); }
+        else { const r = await api("POST", "/api/domains", body); closeModal(); await refresh(); go(`#/d/${r.id}`); }
+        break;
+      }
+      case "domain-share": await share(`/api/domains/${S.modal.id}/members`, f.email.trim()); await refresh({ modal: true }); break;
+      case "task-share": await share(`/api/tasks/${S.modal.id}/members`, f.email.trim()); await refresh({ modal: true }); break;
+      case "sub-add": if (f.title.trim()) { await api("POST", `/api/tasks/${S.modal.id}/subtasks`, { title: f.title }); await refresh({ modal: true }); $modal.querySelector("form[data-form=sub-add] input")?.focus(); } break;
+      case "me-save": {
+        await api("PATCH", "/api/me", { name: f.name, password: f.password || undefined });
+        S.me = await api("GET", "/api/me");
+        closeModal(); render(); toast("Saved");
+        break;
+      }
+    }
+  } catch (err) { fail(err); }
+  finally { if (btn && document.contains(btn)) btn.disabled = false; }
+});
+
+// Inline edits in the task sheet save on change.
+document.addEventListener("change", async (e) => {
+  const el = e.target;
+  const m = S.modal;
+  if (m?.kind === "task" && el.dataset.field) {
+    const f = el.dataset.field;
+    let v = el.value;
+    if (f === "title" && !v.trim()) { el.value = taskById(m.id).title; return; }
+    if (f === "domainId") v = Number(v);
+    if (f === "dueDate") v = v || null;
+    await patchTask(m.id, { [f]: v }, { rerenderModal: f === "domainId" || f === "dueDate" });
+  }
+  if (m?.kind === "task" && el.dataset.subTitle && el.value.trim()) {
+    try { await api("PATCH", `/api/subtasks/${el.dataset.subTitle}`, { title: el.value }); } catch (err) { fail(err); }
+  }
+});
+document.addEventListener("input", (e) => { if (e.target.classList.contains("title-input")) autoGrow(e.target); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && S.modal) { document.activeElement?.blur(); closeModal(); }
+  if (e.key === "Enter" && !e.shiftKey && e.target.classList?.contains("title-input")) {
+    e.preventDefault();
+    if (e.target.form) e.target.form.requestSubmit(); else e.target.blur();
+  }
+  if (e.key === "n" && !S.modal && S.me && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); newTaskModal(); }
+});
+
+// ---------- drag & drop on the board ----------
+let dragId = null;
+document.addEventListener("dragstart", (e) => {
+  const c = e.target.closest?.(".card");
+  if (!c) return;
+  dragId = Number(c.dataset.id);
+  c.classList.add("dragging");
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", String(dragId));
+});
+document.addEventListener("dragend", () => {
+  dragId = null;
+  document.querySelectorAll(".dragging,.drop").forEach((x) => x.classList.remove("dragging", "drop"));
+});
+document.addEventListener("dragover", (e) => {
+  const col = e.target.closest?.(".col");
+  if (!col || dragId == null) return;
+  e.preventDefault();
+  document.querySelectorAll(".col.drop").forEach((x) => x !== col && x.classList.remove("drop"));
+  col.classList.add("drop");
+});
+document.addEventListener("drop", async (e) => {
+  const col = e.target.closest?.(".col");
+  if (!col || dragId == null) return;
+  e.preventDefault();
+  const id = dragId;
+  const status = col.dataset.col;
+  const cards = [...col.querySelectorAll(".card")].filter((c) => Number(c.dataset.id) !== id);
+  const after = cards.findIndex((c) => { const r = c.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+  const posOf = (c) => taskById(Number(c.dataset.id))?.position ?? 0;
+  let position;
+  if (!cards.length) position = 0;
+  else if (after === -1) position = posOf(cards[cards.length - 1]) + 1;
+  else if (after === 0) position = posOf(cards[0]) - 1;
+  else position = (posOf(cards[after - 1]) + posOf(cards[after])) / 2;
+  const t = taskById(id);
+  const body = { position };
+  if (t.status !== status) { body.status = status; if (status === "done") body.completedAt = new Date().toISOString(); }
+  await patchTask(id, body, { rerenderModal: false });
+});
+
+// ---------- start ----------
+async function boot() {
+  try { S.config = await api("GET", "/api/config"); } catch {}
+  try {
+    S.me = await api("GET", "/api/me");
+  } catch {
+    S.me = null;
+    return render();
+  }
+  await load();
+  render();
+}
+
+boot();
+setInterval(() => { if (S.me && document.visibilityState === "visible") refresh({ quiet: true }); }, 30000);
+document.addEventListener("visibilitychange", () => { if (S.me && document.visibilityState === "visible") refresh({ quiet: true }); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  let t = "system"; try { t = localStorage.getItem("theme") || "system"; } catch {}
+  if (t === "system") { applyTheme("system"); if (S.me) render(); }
+});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
