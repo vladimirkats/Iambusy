@@ -262,7 +262,7 @@ function render() {
     <main class="main">${view}</main>
   </div>
   <button class="fab" data-act="task-new" aria-label="New task">${I.plus}</button>
-  ${voiceSupported ? `<button class="fab fab-mic" data-act="voice" aria-label="Add a task by voice">${I.mic}</button>` : ""}
+  <button class="fab fab-mic" data-act="voice" aria-label="Add a task by voice">${I.mic}</button>
   <nav class="tabbar">
     <button class="${r.name === "overview" || r.name === "domain" ? "on" : ""}" data-go="#/">${I.home}Overview</button>
     <button class="${r.name === "today" ? "on" : ""}" data-go="#/today">${I.today}Today${c.overdue + c.today ? `<span class="badge">${c.overdue + c.today}</span>` : ""}</button>
@@ -272,6 +272,7 @@ function render() {
 }
 
 function topbar(title, sub = "", actions = "", back = false) {
+  if (!actions.includes('data-act="voice"')) actions = `<button class="btn desktop-only" data-act="voice" title="Add a task by voice (V)">${I.mic}<span>Say a task</span></button>` + actions;
   return `<header class="topbar">${back ? `<button class="icon-btn mobile-only" data-go="#/" aria-label="Back">${I.back}</button>` : ""}<div style="min-width:0"><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ""}</div><div class="actions">${actions}</div></header>`;
 }
 
@@ -327,7 +328,7 @@ function viewOverview() {
       <div class="dc-next">${next.length ? next.map((x) => `<div class="row"><span class="dot" style="background:${STATUS_COLOR[x.status]};border-radius:50%;width:7px;height:7px"></span><span class="tt">${esc(x.title)}</span>${x.dueDate ? `<span class="meta" style="margin:0"><span class="due ${dueClass(x)}">${esc(fmtDue(x.dueDate))}</span></span>` : ""}</div>`).join("") : `<div class="dc-empty">Nothing open — nice.</div>`}</div>
     </button>`;
   });
-  return `${topbar(`<span class="t">${greeting()}, ${esc(S.me.name.split(" ")[0])}</span>`, dateStr, `${voiceSupported ? `<button class="btn desktop-only" data-act="voice" title="Add a task by voice">${I.mic} Say a task</button>` : ""}<button class="btn primary desktop-only" data-act="task-new">${I.plusSm} New task</button>`)}
+  return `${topbar(`<span class="t">${greeting()}, ${esc(S.me.name.split(" ")[0])}</span>`, dateStr, `<button class="btn desktop-only" data-act="voice" title="Add a task by voice (V)">${I.mic} Say a task</button><button class="btn primary desktop-only" data-act="task-new">${I.plusSm} New task</button>`)}
   <div class="content">
     <div class="stats">
       <button class="stat ${c.overdue ? "alert" : ""}" data-go="#/today"><div class="n">${c.overdue}</div><div class="l">Overdue</div></button>
@@ -346,7 +347,7 @@ function quickAdd(defaultDomain, defaultDate) {
     <input class="input" name="title" placeholder="Add a task…" autocomplete="off" required>
     <select class="select" name="domainId" aria-label="Domain">${opts}</select>
     <input class="input" type="date" name="dueDate" value="${defaultDate || ""}" aria-label="Due date">
-    ${voiceSupported ? `<button class="btn" type="button" data-act="voice" title="Add by voice" aria-label="Add by voice">${I.mic}</button>` : ""}
+    <button class="btn" type="button" data-act="voice" title="Add by voice" aria-label="Add by voice">${I.mic}</button>
     <button class="btn primary" type="submit">${I.plusSm} Add</button>
   </form>`;
 }
@@ -500,7 +501,7 @@ function newTaskModal(defaults = {}) {
     ${sheetHead(defaults.heard ? "Check and add" : "New task")}
     <form class="sheet-body" data-form="task-create">
       ${heard}
-      <div class="title-row"><textarea class="title-input" name="title" rows="1" placeholder="What needs doing?" maxlength="300" required autofocus>${esc(defaults.title || "")}</textarea>${voiceSupported ? `<button type="button" class="icon-btn" data-act="voice-modal" title="Dictate">${I.mic}</button>` : ""}</div>
+      <div class="title-row"><textarea class="title-input" name="title" rows="1" placeholder="What needs doing?" maxlength="300" required autofocus>${esc(defaults.title || "")}</textarea><button type="button" class="icon-btn" data-act="voice-modal" title="Dictate">${I.mic}</button></div>
       <div class="prop"><div class="k">Domain</div><select class="select" name="domainId" style="height:36px">${S.domains.map((d) => `<option value="${d.id}" ${d.id === dId ? "selected" : ""}>${esc(d.name)}</option>`).join("")}</select></div>
       <div class="prop"><div class="k">Due</div><div class="date-row"><input class="input" type="date" name="dueDate" value="${esc(due)}">${[["Today", today()], ["Tomorrow", addDays(1)]].map(([l, v]) => `<button type="button" class="btn sm" data-act="form-due" data-due="${v}">${l}</button>`).join("")}</div></div>
       <div class="prop"><div class="k">Priority</div><select class="select" name="priority" style="height:36px">${PRIO.map((p, i) => `<option value="${i}" ${i === prio ? "selected" : ""}>${p}</option>`).join("")}</select></div>
@@ -527,6 +528,14 @@ function voiceSheet(text, state = "listening") {
 
 async function startVoice(target = "new") {
   if (activeListen) return;
+  if (!voiceSupported) {
+    S.modal = { kind: "voice" };
+    showModal(`${sheetHead("Say a task")}<div class="sheet-body voice-body"><div class="mic-orb off">${I.micBig}</div>
+      <div class="voice-text">This browser can't turn speech into text.</div>
+      <div class="note" style="text-align:left">Open I'm busy in <b>Chrome</b>, <b>Edge</b> or <b>Safari</b> (on iPhone too). Firefox and some apps' built-in browsers don't support voice input.<br><br>Or use Claude: with I'm busy connected, say the task to Claude in voice mode and it adds it here.</div>
+      <div class="voice-actions"><button class="btn primary" data-act="close">OK</button></div></div>`, "narrow");
+    return;
+  }
   const keep = target === "modal" ? Object.fromEntries(new FormData($modal.querySelector("form[data-form=task-create]"))) : null;
   S.modal = { kind: "voice" };
   voiceSheet("");
@@ -811,7 +820,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (e.target.form) e.target.form.requestSubmit(); else e.target.blur();
   }
-  if (e.key === "v" && !S.modal && S.me && voiceSupported && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); startVoice(); }
+  if (e.key === "v" && !S.modal && S.me && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); startVoice(); }
   if (e.key === "n" && !S.modal && S.me && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); newTaskModal(); }
 });
 

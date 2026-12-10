@@ -387,6 +387,7 @@ button.stat:hover { transform: translateY(-1px); }
   width: 96px; height: 96px; border-radius: 50%; display: grid; place-items: center; color: #fff;
   background: linear-gradient(135deg, #6e6ff7, #4b4ce0); box-shadow: 0 10px 30px rgba(91, 92, 240, .45); position: relative;
 }
+.mic-orb.off { background: var(--surface-3); color: var(--muted); box-shadow: none; }
 .mic-orb.listening::before, .mic-orb.listening::after {
   content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--accent); animation: ring 1.6s ease-out infinite;
 }
