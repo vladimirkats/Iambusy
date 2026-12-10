@@ -1,48 +1,82 @@
-import Database from "better-sqlite3";
-import { mkdirSync } from "node:fs";
+import pg from "pg";
 
-mkdirSync("data", { recursive: true });
+// PostgreSQL. On Google Cloud, Codeport creates the database and sets DATABASE_URL
+// (through the Cloud SQL socket). Locally: DATABASE_URL=postgresql://localhost/avitasks
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) throw new Error("DATABASE_URL is not set");
 
-// The database file lives at data/tasks.db (relative to the app folder).
-// On Google Cloud, Codeport keeps it safe with Litestream: every change is
-// streamed to a Cloud Storage bucket and restored when the service restarts.
-export const db = new Database("data/tasks.db");
+export const pool = new pg.Pool({ connectionString, max: 5 });
 
-db.pragma("journal_mode = WAL");
-db.pragma("busy_timeout = 5000");
-db.pragma("synchronous = NORMAL");
-db.pragma("foreign_keys = ON");
+export type Row = Record<string, any>;
 
-db.exec(`
+interface Queryable {
+  query: (text: string, values?: unknown[]) => Promise<pg.QueryResult>;
+}
+
+// Write SQL with ? placeholders; they become $1, $2, … for Postgres.
+const toPg = (sql: string) => {
+  let i = 0;
+  return sql.replace(/\?/g, () => `$${++i}`);
+};
+
+export function bind(c: Queryable) {
+  return {
+    one: async (sql: string, ...params: unknown[]): Promise<Row | undefined> =>
+      (await c.query(toPg(sql), params)).rows[0],
+    all: async (sql: string, ...params: unknown[]): Promise<Row[]> => (await c.query(toPg(sql), params)).rows,
+    run: async (sql: string, ...params: unknown[]) => c.query(toPg(sql), params),
+  };
+}
+
+export const db = bind(pool);
+export type Db = typeof db;
+
+/** Runs fn in one transaction. */
+export async function tx<T>(fn: (q: Db) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const out = await fn(bind(client));
+    await client.query("COMMIT");
+    return out;
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY,
-  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  id SERIAL PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   password_hash TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires_at INTEGER NOT NULL
+  expires_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS login_codes (
-  email TEXT PRIMARY KEY COLLATE NOCASE,
+  email TEXT PRIMARY KEY,
   code_hash TEXT NOT NULL,
-  expires_at INTEGER NOT NULL,
+  expires_at BIGINT NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS domains (
-  id INTEGER PRIMARY KEY,
+  id SERIAL PRIMARY KEY,
   owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   color TEXT NOT NULL DEFAULT '#5b6cff',
   icon TEXT NOT NULL DEFAULT '',
-  position REAL NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  position DOUBLE PRECISION NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS domain_members (
@@ -52,7 +86,7 @@ CREATE TABLE IF NOT EXISTS domain_members (
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
-  id INTEGER PRIMARY KEY,
+  id SERIAL PRIMARY KEY,
   domain_id INTEGER NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
   creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
@@ -60,9 +94,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','doing','done')),
   priority INTEGER NOT NULL DEFAULT 0 CHECK (priority BETWEEN 0 AND 3),
   due_date TEXT,
-  position REAL NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  position DOUBLE PRECISION NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   completed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS tasks_domain ON tasks(domain_id);
@@ -74,26 +108,39 @@ CREATE TABLE IF NOT EXISTS task_members (
 );
 
 CREATE TABLE IF NOT EXISTS subtasks (
-  id INTEGER PRIMARY KEY,
+  id SERIAL PRIMARY KEY,
   task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
-  done INTEGER NOT NULL DEFAULT 0,
-  position REAL NOT NULL DEFAULT 0
+  done BOOLEAN NOT NULL DEFAULT false,
+  position DOUBLE PRECISION NOT NULL DEFAULT 0
 );
 
 -- Shares sent to an email that has no account yet: applied when that person signs up.
 CREATE TABLE IF NOT EXISTS pending_shares (
-  id INTEGER PRIMARY KEY,
-  email TEXT NOT NULL COLLATE NOCASE,
+  id SERIAL PRIMARY KEY,
+  email TEXT NOT NULL,
   domain_id INTEGER REFERENCES domains(id) ON DELETE CASCADE,
   task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
   invited_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
 );
-`);
+CREATE INDEX IF NOT EXISTS pending_shares_email ON pending_shares(email);
+`;
+
+/** Creates the tables if missing. Several instances may start at once, so it holds a lock. */
+export async function migrate() {
+  const client = await pool.connect();
+  try {
+    await client.query("SELECT pg_advisory_lock(727001)");
+    await client.query(SCHEMA);
+  } finally {
+    await client.query("SELECT pg_advisory_unlock(727001)").catch(() => {});
+    client.release();
+  }
+}
 
 // Remove expired sessions and codes from time to time.
-export function cleanup() {
+export async function cleanup() {
   const now = Date.now();
-  db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(now);
-  db.prepare("DELETE FROM login_codes WHERE expires_at < ?").run(now);
+  await db.run("DELETE FROM sessions WHERE expires_at < ?", now);
+  await db.run("DELETE FROM login_codes WHERE expires_at < ?", now);
 }

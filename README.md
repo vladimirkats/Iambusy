@@ -13,15 +13,16 @@ One place to see every domain (Codeport, other projects, personal) and every tas
 
 ```bash
 npm install
-npm run dev        # http://localhost:8080
+DATABASE_URL=postgresql://localhost/avitasks npm run dev   # http://localhost:8080
 ```
 
-Data is kept in SQLite at `data/tasks.db`. On Google Cloud Run, Codeport keeps this file safe with Litestream (streamed to Cloud Storage, restored on restart).
+Data lives in PostgreSQL. Tables are created on start. On Google Cloud, Codeport creates a Cloud SQL database for the app and sets `DATABASE_URL`.
 
 ## Configuration (all optional)
 
 | Variable | What it does |
 |---|---|
+| `DATABASE_URL` | PostgreSQL connection string (required). |
 | `SMTP_USER`, `SMTP_PASS` | Turns on email sign-in codes and share emails. Gmail: your address and a Google App password. |
 | `SMTP_HOST`, `SMTP_PORT` | Defaults to `smtp.gmail.com:465`. |
 | `MAIL_FROM` | Sender, e.g. `Avi Tasks <tasks@example.com>`. |
@@ -29,4 +30,4 @@ Data is kept in SQLite at `data/tasks.db`. On Google Cloud Run, Codeport keeps t
 
 ## Stack
 
-Node.js 22, Express 5, TypeScript, better-sqlite3, vanilla JS front end (no build step).
+Node.js 22, Express 5, TypeScript, PostgreSQL (pg), vanilla JS front end (no build step).

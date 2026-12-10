@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { db, cleanup } from "./db.js";
+import { db, tx, migrate, cleanup, pool, type Db, type Row } from "./db.js";
 import { emailEnabled, sendLoginCode, sendShareNotice } from "./mail.js";
 
 const app = express();
@@ -37,7 +37,6 @@ app.use("/api", (req, res, next) => {
 });
 
 // ---------- helpers ----------
-type Row = Record<string, any>;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const now = () => Date.now();
 const cleanEmail = (e: unknown) => (typeof e === "string" ? e.trim().toLowerCase() : "");
@@ -55,18 +54,15 @@ function cookies(req: Request): Record<string, string> {
   return out;
 }
 
-function startSession(req: Request, res: Response, userId: number) {
+async function startSession(req: Request, res: Response, userId: number) {
   const token = randomBytes(32).toString("base64url");
   const expires = now() + SESSION_DAYS * 86400_000;
-  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)").run(sha(token), userId, expires);
+  await db.run("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)", sha(token), userId, expires);
   const secure = req.secure ? "; Secure" : "";
-  res.setHeader(
-    "Set-Cookie",
-    `sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure}`,
-  );
+  res.setHeader("Set-Cookie", `sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure}`);
 }
 
-// Very small in-memory rate limiter for sign-in endpoints.
+// Small in-memory rate limiter for sign-in endpoints.
 const hits = new Map<string, number[]>();
 function limited(key: string, max: number, windowMs: number) {
   const t = now();
@@ -78,48 +74,51 @@ function limited(key: string, max: number, windowMs: number) {
 setInterval(() => {
   const t = now();
   for (const [k, v] of hits) if (v.every((x) => t - x > 3600_000)) hits.delete(k);
-  cleanup();
+  cleanup().catch((e) => console.error("cleanup failed", e.message));
 }, 600_000).unref();
+
+// Express 5 passes rejected promises to the error handler; this keeps handlers short.
+type Handler = (req: Request, res: Response) => Promise<unknown>;
+const h = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
 
 interface AuthedRequest extends Request {
   user: { id: number; email: string; name: string };
 }
 
-function auth(req: Request, res: Response, next: NextFunction) {
-  const token = cookies(req).sid;
-  if (token) {
-    const row = db
-      .prepare(
+async function auth(req: Request, res: Response, next: NextFunction) {
+  try {
+    const token = cookies(req).sid;
+    if (token) {
+      const row = await db.one(
         "SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
-      )
-      .get(sha(token), now()) as Row | undefined;
-    if (row) {
-      (req as AuthedRequest).user = row as AuthedRequest["user"];
-      return next();
+        sha(token),
+        now(),
+      );
+      if (row) {
+        (req as AuthedRequest).user = row as AuthedRequest["user"];
+        return next();
+      }
     }
+    res.status(401).json({ error: "Not signed in" });
+  } catch (e) {
+    next(e);
   }
-  res.status(401).json({ error: "Not signed in" });
 }
 
 const uid = (req: Request) => (req as AuthedRequest).user.id;
 
-function createUser(email: string, name: string, passwordHash: string | null): number {
-  const tx = db.transaction(() => {
-    const id = Number(
-      db.prepare("INSERT INTO users (email, name, password_hash) VALUES (?, ?, ?)").run(email, name, passwordHash)
-        .lastInsertRowid,
-    );
-    db.prepare("INSERT INTO domains (owner_id, name, color, position) VALUES (?, 'Personal', '#22a06b', 1)").run(id);
+function createUser(email: string, name: string, passwordHash: string | null): Promise<number> {
+  return tx(async (q) => {
+    const id = (await q.one("INSERT INTO users (email, name, password_hash) VALUES (?, ?, ?) RETURNING id", email, name, passwordHash))!.id as number;
+    await q.run("INSERT INTO domains (owner_id, name, color, position) VALUES (?, 'Personal', '#22a06b', 1)", id);
     // Apply shares that were sent to this email before the account existed.
-    const pend = db.prepare("SELECT * FROM pending_shares WHERE email = ?").all(email) as Row[];
-    for (const p of pend) {
-      if (p.domain_id) db.prepare("INSERT OR IGNORE INTO domain_members (domain_id, user_id) VALUES (?, ?)").run(p.domain_id, id);
-      if (p.task_id) db.prepare("INSERT OR IGNORE INTO task_members (task_id, user_id) VALUES (?, ?)").run(p.task_id, id);
+    for (const p of await q.all("SELECT * FROM pending_shares WHERE email = ?", email)) {
+      if (p.domain_id) await q.run("INSERT INTO domain_members (domain_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING", p.domain_id, id);
+      if (p.task_id) await q.run("INSERT INTO task_members (task_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING", p.task_id, id);
     }
-    db.prepare("DELETE FROM pending_shares WHERE email = ?").run(email);
+    await q.run("DELETE FROM pending_shares WHERE email = ?", email);
     return id;
   });
-  return tx();
 }
 
 const nameFromEmail = (email: string) => {
@@ -128,25 +127,25 @@ const nameFromEmail = (email: string) => {
 };
 
 // ---------- access rules ----------
-function domainRole(userId: number, domainId: number): "owner" | "member" | null {
-  const d = db.prepare("SELECT owner_id FROM domains WHERE id = ?").get(domainId) as Row | undefined;
+async function domainRole(userId: number, domainId: number, q: Db = db): Promise<"owner" | "member" | null> {
+  const d = await q.one("SELECT owner_id FROM domains WHERE id = ?", domainId);
   if (!d) return null;
   if (d.owner_id === userId) return "owner";
-  const m = db.prepare("SELECT 1 FROM domain_members WHERE domain_id = ? AND user_id = ?").get(domainId, userId);
+  const m = await q.one("SELECT 1 FROM domain_members WHERE domain_id = ? AND user_id = ?", domainId, userId);
   return m ? "member" : null;
 }
 
-function taskAccess(userId: number, taskId: number): { task: Row; viaDomain: boolean } | null {
-  const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(taskId) as Row | undefined;
+async function taskAccess(userId: number, taskId: number): Promise<{ task: Row; viaDomain: boolean } | null> {
+  const task = await db.one("SELECT * FROM tasks WHERE id = ?", taskId);
   if (!task) return null;
-  if (domainRole(userId, task.domain_id)) return { task, viaDomain: true };
-  const m = db.prepare("SELECT 1 FROM task_members WHERE task_id = ? AND user_id = ?").get(taskId, userId);
+  if (await domainRole(userId, task.domain_id)) return { task, viaDomain: true };
+  const m = await db.one("SELECT 1 FROM task_members WHERE task_id = ? AND user_id = ?", taskId, userId);
   return m ? { task, viaDomain: false } : null;
 }
 
 const idParam = (v: unknown) => {
   const n = Number(v);
-  return Number.isInteger(n) && n > 0 ? n : 0;
+  return Number.isInteger(n) && n > 0 && n < 2 ** 31 ? n : 0;
 };
 
 // ---------- public endpoints ----------
@@ -158,115 +157,145 @@ app.get("/api/config", (_req, res) => {
   res.json({ emailLogin: emailEnabled });
 });
 
-app.post("/api/auth/register", async (req, res) => {
-  const email = cleanEmail(req.body?.email);
-  const name = str(req.body?.name, 60) || nameFromEmail(email);
-  const password = typeof req.body?.password === "string" ? req.body.password : "";
-  if (limited(`reg:${req.ip}`, 10, 3600_000)) return res.status(429).json({ error: "Too many attempts. Try again later." });
-  if (!validEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
-  if (password.length < 8 || password.length > 200)
-    return res.status(400).json({ error: "Password must be at least 8 characters." });
-  const existing = db.prepare("SELECT id, password_hash FROM users WHERE email = ?").get(email) as Row | undefined;
-  if (existing) return res.status(409).json({ error: "This email already has an account. Sign in instead." });
-  const id = createUser(email, name, await bcrypt.hash(password, 11));
-  startSession(req, res, id);
-  res.json({ ok: true });
-});
+app.post(
+  "/api/auth/register",
+  h(async (req, res) => {
+    const email = cleanEmail(req.body?.email);
+    const name = str(req.body?.name, 60) || nameFromEmail(email);
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    if (limited(`reg:${req.ip}`, 10, 3600_000)) return res.status(429).json({ error: "Too many attempts. Try again later." });
+    if (!validEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
+    if (password.length < 8 || password.length > 200)
+      return res.status(400).json({ error: "Password must be at least 8 characters." });
+    if (await db.one("SELECT id FROM users WHERE email = ?", email))
+      return res.status(409).json({ error: "This email already has an account. Sign in instead." });
+    const id = await createUser(email, name, await bcrypt.hash(password, 11));
+    await startSession(req, res, id);
+    res.json({ ok: true });
+  }),
+);
 
-app.post("/api/auth/login", async (req, res) => {
-  const email = cleanEmail(req.body?.email);
-  const password = typeof req.body?.password === "string" ? req.body.password : "";
-  if (limited(`login:${req.ip}`, 20, 900_000) || limited(`login:${email}`, 10, 900_000))
-    return res.status(429).json({ error: "Too many attempts. Try again in a few minutes." });
-  const user = db.prepare("SELECT id, password_hash FROM users WHERE email = ?").get(email) as Row | undefined;
-  const ok = user?.password_hash ? await bcrypt.compare(password, user.password_hash) : false;
-  if (!user || !ok) {
-    const hint =
-      user && !user.password_hash ? " This account uses email codes — choose “Email me a code”." : "";
-    return res.status(401).json({ error: "Wrong email or password." + hint });
-  }
-  startSession(req, res, user.id);
-  res.json({ ok: true });
-});
+app.post(
+  "/api/auth/login",
+  h(async (req, res) => {
+    const email = cleanEmail(req.body?.email);
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    if (limited(`login:${req.ip}`, 20, 900_000) || limited(`login:${email}`, 10, 900_000))
+      return res.status(429).json({ error: "Too many attempts. Try again in a few minutes." });
+    const user = await db.one("SELECT id, password_hash FROM users WHERE email = ?", email);
+    const ok = user?.password_hash ? await bcrypt.compare(password, user.password_hash) : false;
+    if (!user || !ok) {
+      const hint = user && !user.password_hash ? " This account uses email codes — choose “Email me a code”." : "";
+      return res.status(401).json({ error: "Wrong email or password." + hint });
+    }
+    await startSession(req, res, user.id);
+    res.json({ ok: true });
+  }),
+);
 
-app.post("/api/auth/code/request", async (req, res) => {
-  if (!emailEnabled) return res.status(400).json({ error: "Email sign-in is not set up yet." });
-  const email = cleanEmail(req.body?.email);
-  if (!validEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
-  if (limited(`code:${req.ip}`, 10, 900_000) || limited(`code:${email}`, 5, 900_000))
-    return res.status(429).json({ error: "Too many codes requested. Try again in a few minutes." });
-  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
-  db.prepare(
-    "INSERT INTO login_codes (email, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0) ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0",
-  ).run(email, sha(email + ":" + code), now() + 600_000);
-  try {
-    await sendLoginCode(email, code);
-  } catch (e) {
-    console.error("code email failed", (e as Error).message);
-    return res.status(502).json({ error: "Couldn't send the email. Try again." });
-  }
-  res.json({ ok: true });
-});
+app.post(
+  "/api/auth/code/request",
+  h(async (req, res) => {
+    if (!emailEnabled) return res.status(400).json({ error: "Email sign-in is not set up yet." });
+    const email = cleanEmail(req.body?.email);
+    if (!validEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
+    if (limited(`code:${req.ip}`, 10, 900_000) || limited(`code:${email}`, 5, 900_000))
+      return res.status(429).json({ error: "Too many codes requested. Try again in a few minutes." });
+    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    await db.run(
+      "INSERT INTO login_codes (email, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0) ON CONFLICT (email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0",
+      email,
+      sha(email + ":" + code),
+      now() + 600_000,
+    );
+    try {
+      await sendLoginCode(email, code);
+    } catch (e) {
+      console.error("code email failed", (e as Error).message);
+      return res.status(502).json({ error: "Couldn't send the email. Try again." });
+    }
+    res.json({ ok: true });
+  }),
+);
 
-app.post("/api/auth/code/verify", (req, res) => {
-  const email = cleanEmail(req.body?.email);
-  const code = str(req.body?.code, 12).replace(/\s/g, "");
-  const row = db.prepare("SELECT * FROM login_codes WHERE email = ?").get(email) as Row | undefined;
-  if (!row || row.expires_at < now() || row.attempts >= 5)
-    return res.status(401).json({ error: "The code expired. Ask for a new one." });
-  const a = Buffer.from(row.code_hash, "hex");
-  const b = Buffer.from(sha(email + ":" + code), "hex");
-  if (!timingSafeEqual(a, b)) {
-    db.prepare("UPDATE login_codes SET attempts = attempts + 1 WHERE email = ?").run(email);
-    return res.status(401).json({ error: "Wrong code." });
-  }
-  db.prepare("DELETE FROM login_codes WHERE email = ?").run(email);
-  const user = db.prepare("SELECT id FROM users WHERE email = ?").get(email) as Row | undefined;
-  const id = user ? user.id : createUser(email, nameFromEmail(email), null);
-  startSession(req, res, id);
-  res.json({ ok: true, isNew: !user });
-});
+app.post(
+  "/api/auth/code/verify",
+  h(async (req, res) => {
+    const email = cleanEmail(req.body?.email);
+    const code = str(req.body?.code, 12).replace(/\s/g, "");
+    const row = await db.one("SELECT * FROM login_codes WHERE email = ?", email);
+    if (!row || Number(row.expires_at) < now() || row.attempts >= 5)
+      return res.status(401).json({ error: "The code expired. Ask for a new one." });
+    const a = Buffer.from(row.code_hash, "hex");
+    const b = Buffer.from(sha(email + ":" + code), "hex");
+    if (!timingSafeEqual(a, b)) {
+      await db.run("UPDATE login_codes SET attempts = attempts + 1 WHERE email = ?", email);
+      return res.status(401).json({ error: "Wrong code." });
+    }
+    await db.run("DELETE FROM login_codes WHERE email = ?", email);
+    const user = await db.one("SELECT id FROM users WHERE email = ?", email);
+    const id = user ? user.id : await createUser(email, nameFromEmail(email), null);
+    await startSession(req, res, id);
+    res.json({ ok: true, isNew: !user });
+  }),
+);
 
-app.post("/api/auth/logout", (req, res) => {
-  const token = cookies(req).sid;
-  if (token) db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(sha(token));
-  res.setHeader("Set-Cookie", "sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
-  res.json({ ok: true });
-});
+app.post(
+  "/api/auth/logout",
+  h(async (req, res) => {
+    const token = cookies(req).sid;
+    if (token) await db.run("DELETE FROM sessions WHERE token_hash = ?", sha(token));
+    res.setHeader("Set-Cookie", "sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    res.json({ ok: true });
+  }),
+);
 
 // ---------- signed-in endpoints ----------
 app.use("/api", auth);
 
-app.get("/api/me", (req, res) => {
-  const u = db.prepare("SELECT id, email, name, password_hash IS NOT NULL AS hasPassword FROM users WHERE id = ?").get(uid(req)) as Row;
-  res.json({ ...u, hasPassword: Boolean(u.hasPassword) });
-});
+app.get(
+  "/api/me",
+  h(async (req, res) => {
+    const u = (await db.one(
+      'SELECT id, email, name, password_hash IS NOT NULL AS "hasPassword" FROM users WHERE id = ?',
+      uid(req),
+    ))!;
+    res.json(u);
+  }),
+);
 
-app.patch("/api/me", async (req, res) => {
-  const name = str(req.body?.name, 60);
-  if (name) db.prepare("UPDATE users SET name = ? WHERE id = ?").run(name, uid(req));
-  if (typeof req.body?.password === "string" && req.body.password) {
-    if (req.body.password.length < 8 || req.body.password.length > 200)
-      return res.status(400).json({ error: "Password must be at least 8 characters." });
-    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(await bcrypt.hash(req.body.password, 11), uid(req));
-  }
-  res.json({ ok: true });
-});
+app.patch(
+  "/api/me",
+  h(async (req, res) => {
+    const name = str(req.body?.name, 60);
+    if (name) await db.run("UPDATE users SET name = ? WHERE id = ?", name, uid(req));
+    if (typeof req.body?.password === "string" && req.body.password) {
+      if (req.body.password.length < 8 || req.body.password.length > 200)
+        return res.status(400).json({ error: "Password must be at least 8 characters." });
+      await db.run("UPDATE users SET password_hash = ? WHERE id = ?", await bcrypt.hash(req.body.password, 11), uid(req));
+    }
+    res.json({ ok: true });
+  }),
+);
 
 const userBrief = (r: Row) => ({ id: r.id, name: r.name, email: r.email });
 
-function domainsFor(userId: number) {
-  const rows = db
-    .prepare(
-      `SELECT d.*, u.name AS owner_name, u.email AS owner_email FROM domains d JOIN users u ON u.id = d.owner_id
-       WHERE d.owner_id = ? OR EXISTS (SELECT 1 FROM domain_members m WHERE m.domain_id = d.id AND m.user_id = ?)
-       ORDER BY d.position, d.id`,
-    )
-    .all(userId, userId) as Row[];
-  const membersQ = db.prepare(
-    "SELECT u.id, u.name, u.email FROM domain_members m JOIN users u ON u.id = m.user_id WHERE m.domain_id = ? ORDER BY u.name",
+async function domainsFor(userId: number) {
+  const rows = await db.all(
+    `SELECT d.*, u.name AS owner_name, u.email AS owner_email FROM domains d JOIN users u ON u.id = d.owner_id
+     WHERE d.owner_id = ? OR EXISTS (SELECT 1 FROM domain_members m WHERE m.domain_id = d.id AND m.user_id = ?)
+     ORDER BY d.position, d.id`,
+    userId,
+    userId,
   );
-  const pendingQ = db.prepare("SELECT email FROM pending_shares WHERE domain_id = ?");
+  const ids = rows.map((d) => d.id);
+  const members = ids.length
+    ? await db.all(
+        "SELECT m.domain_id, u.id, u.name, u.email FROM domain_members m JOIN users u ON u.id = m.user_id WHERE m.domain_id = ANY(?::int[]) ORDER BY u.name",
+        ids,
+      )
+    : [];
+  const pending = ids.length ? await db.all("SELECT domain_id, email FROM pending_shares WHERE domain_id = ANY(?::int[])", ids) : [];
   return rows.map((d) => ({
     id: d.id,
     name: d.name,
@@ -275,92 +304,120 @@ function domainsFor(userId: number) {
     position: d.position,
     role: d.owner_id === userId ? "owner" : "member",
     owner: { id: d.owner_id, name: d.owner_name, email: d.owner_email },
-    members: (membersQ.all(d.id) as Row[]).map(userBrief),
-    pending: (pendingQ.all(d.id) as Row[]).map((p) => p.email),
+    members: members.filter((m) => m.domain_id === d.id).map(userBrief),
+    pending: pending.filter((p) => p.domain_id === d.id).map((p) => p.email),
   }));
 }
 
-app.get("/api/domains", (req, res) => {
-  res.json(domainsFor(uid(req)));
-});
+app.get(
+  "/api/domains",
+  h(async (req, res) => {
+    res.json(await domainsFor(uid(req)));
+  }),
+);
 
-app.post("/api/domains", (req, res) => {
-  const name = str(req.body?.name, 60);
-  if (!name) return res.status(400).json({ error: "Name the domain." });
-  const color = COLOR.test(req.body?.color) ? req.body.color : "#5b6cff";
-  const icon = str(req.body?.icon, 8);
-  const pos = (db.prepare("SELECT COALESCE(MAX(position), 0) + 1 AS p FROM domains WHERE owner_id = ?").get(uid(req)) as Row).p;
-  const id = db
-    .prepare("INSERT INTO domains (owner_id, name, color, icon, position) VALUES (?, ?, ?, ?, ?)")
-    .run(uid(req), name, color, icon, pos).lastInsertRowid;
-  res.json({ id: Number(id) });
-});
+app.post(
+  "/api/domains",
+  h(async (req, res) => {
+    const name = str(req.body?.name, 60);
+    if (!name) return res.status(400).json({ error: "Name the domain." });
+    const color = COLOR.test(req.body?.color) ? req.body.color : "#5b6cff";
+    const icon = str(req.body?.icon, 8);
+    const pos = (await db.one("SELECT COALESCE(MAX(position), 0) + 1 AS p FROM domains WHERE owner_id = ?", uid(req)))!.p;
+    const row = await db.one(
+      "INSERT INTO domains (owner_id, name, color, icon, position) VALUES (?, ?, ?, ?, ?) RETURNING id",
+      uid(req),
+      name,
+      color,
+      icon,
+      pos,
+    );
+    res.json({ id: row!.id });
+  }),
+);
 
-app.patch("/api/domains/:id", (req, res) => {
-  const id = idParam(req.params.id);
-  if (!domainRole(uid(req), id)) return res.status(404).json({ error: "Not found" });
-  const name = str(req.body?.name, 60);
-  if (name) db.prepare("UPDATE domains SET name = ? WHERE id = ?").run(name, id);
-  if (COLOR.test(req.body?.color)) db.prepare("UPDATE domains SET color = ? WHERE id = ?").run(req.body.color, id);
-  if (typeof req.body?.icon === "string") db.prepare("UPDATE domains SET icon = ? WHERE id = ?").run(str(req.body.icon, 8), id);
-  if (typeof req.body?.position === "number") db.prepare("UPDATE domains SET position = ? WHERE id = ?").run(req.body.position, id);
-  res.json({ ok: true });
-});
+app.patch(
+  "/api/domains/:id",
+  h(async (req, res) => {
+    const id = idParam(req.params.id);
+    if (!(await domainRole(uid(req), id))) return res.status(404).json({ error: "Not found" });
+    const name = str(req.body?.name, 60);
+    if (name) await db.run("UPDATE domains SET name = ? WHERE id = ?", name, id);
+    if (COLOR.test(req.body?.color)) await db.run("UPDATE domains SET color = ? WHERE id = ?", req.body.color, id);
+    if (typeof req.body?.icon === "string") await db.run("UPDATE domains SET icon = ? WHERE id = ?", str(req.body.icon, 8), id);
+    if (typeof req.body?.position === "number" && Number.isFinite(req.body.position))
+      await db.run("UPDATE domains SET position = ? WHERE id = ?", req.body.position, id);
+    res.json({ ok: true });
+  }),
+);
 
-app.delete("/api/domains/:id", (req, res) => {
-  const id = idParam(req.params.id);
-  if (domainRole(uid(req), id) !== "owner") return res.status(403).json({ error: "Only the owner can delete a domain." });
-  db.prepare("DELETE FROM domains WHERE id = ?").run(id);
-  res.json({ ok: true });
-});
+app.delete(
+  "/api/domains/:id",
+  h(async (req, res) => {
+    const id = idParam(req.params.id);
+    if ((await domainRole(uid(req), id)) !== "owner") return res.status(403).json({ error: "Only the owner can delete a domain." });
+    await db.run("DELETE FROM domains WHERE id = ?", id);
+    res.json({ ok: true });
+  }),
+);
 
 // Share: add a person by email. If they have no account yet, the share waits for them.
-function share(req: Request, res: Response, kind: "domain" | "task", targetId: number, label: string) {
+async function share(req: Request, res: Response, kind: "domain" | "task", targetId: number, label: string) {
   const email = cleanEmail(req.body?.email);
   if (!validEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
   const me = (req as AuthedRequest).user;
   if (email === me.email.toLowerCase()) return res.status(400).json({ error: "That's you 🙂" });
-  const other = db.prepare("SELECT id FROM users WHERE email = ?").get(email) as Row | undefined;
+  const other = await db.one("SELECT id FROM users WHERE email = ?", email);
   if (other) {
-    if (kind === "domain") db.prepare("INSERT OR IGNORE INTO domain_members (domain_id, user_id) VALUES (?, ?)").run(targetId, other.id);
-    else db.prepare("INSERT OR IGNORE INTO task_members (task_id, user_id) VALUES (?, ?)").run(targetId, other.id);
+    if (kind === "domain")
+      await db.run("INSERT INTO domain_members (domain_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING", targetId, other.id);
+    else await db.run("INSERT INTO task_members (task_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING", targetId, other.id);
   } else {
     const col = kind === "domain" ? "domain_id" : "task_id";
-    const exists = db.prepare(`SELECT 1 FROM pending_shares WHERE email = ? AND ${col} = ?`).get(email, targetId);
-    if (!exists)
-      db.prepare(`INSERT INTO pending_shares (email, ${col}, invited_by) VALUES (?, ?, ?)`).run(email, targetId, me.id);
+    if (!(await db.one(`SELECT 1 FROM pending_shares WHERE email = ? AND ${col} = ?`, email, targetId)))
+      await db.run(`INSERT INTO pending_shares (email, ${col}, invited_by) VALUES (?, ?, ?)`, email, targetId, me.id);
   }
   void sendShareNotice(email, me.name, label);
   res.json({ ok: true, pending: !other });
 }
 
-app.post("/api/domains/:id/members", (req, res) => {
-  const id = idParam(req.params.id);
-  const d = db.prepare("SELECT name FROM domains WHERE id = ?").get(id) as Row | undefined;
-  if (!d || !domainRole(uid(req), id)) return res.status(404).json({ error: "Not found" });
-  share(req, res, "domain", id, d.name);
-});
+app.post(
+  "/api/domains/:id/members",
+  h(async (req, res) => {
+    const id = idParam(req.params.id);
+    const d = await db.one("SELECT name FROM domains WHERE id = ?", id);
+    if (!d || !(await domainRole(uid(req), id))) return res.status(404).json({ error: "Not found" });
+    await share(req, res, "domain", id, d.name);
+  }),
+);
 
-app.delete("/api/domains/:id/members/:userId", (req, res) => {
-  const id = idParam(req.params.id);
-  const target = idParam(req.params.userId);
-  const role = domainRole(uid(req), id);
-  if (!role || (role !== "owner" && target !== uid(req))) return res.status(403).json({ error: "Not allowed" });
-  db.prepare("DELETE FROM domain_members WHERE domain_id = ? AND user_id = ?").run(id, target);
-  res.json({ ok: true });
-});
+app.delete(
+  "/api/domains/:id/members/:userId",
+  h(async (req, res) => {
+    const id = idParam(req.params.id);
+    const target = idParam(req.params.userId);
+    const role = await domainRole(uid(req), id);
+    if (!role || (role !== "owner" && target !== uid(req))) return res.status(403).json({ error: "Not allowed" });
+    await db.run("DELETE FROM domain_members WHERE domain_id = ? AND user_id = ?", id, target);
+    res.json({ ok: true });
+  }),
+);
 
-app.delete("/api/domains/:id/pending", (req, res) => {
-  const id = idParam(req.params.id);
-  if (!domainRole(uid(req), id)) return res.status(404).json({ error: "Not found" });
-  db.prepare("DELETE FROM pending_shares WHERE domain_id = ? AND email = ?").run(id, cleanEmail(req.body?.email));
-  res.json({ ok: true });
-});
+app.delete(
+  "/api/domains/:id/pending",
+  h(async (req, res) => {
+    const id = idParam(req.params.id);
+    if (!(await domainRole(uid(req), id))) return res.status(404).json({ error: "Not found" });
+    await db.run("DELETE FROM pending_shares WHERE domain_id = ? AND email = ?", id, cleanEmail(req.body?.email));
+    res.json({ ok: true });
+  }),
+);
 
-app.get("/api/tasks", (req, res) => {
-  const me = uid(req);
-  const rows = db
-    .prepare(
+app.get(
+  "/api/tasks",
+  h(async (req, res) => {
+    const me = uid(req);
+    const rows = await db.all(
       `SELECT t.*, d.name AS domain_name, d.color AS domain_color,
          (d.owner_id = ? OR EXISTS (SELECT 1 FROM domain_members m WHERE m.domain_id = d.id AND m.user_id = ?)) AS via_domain,
          c.name AS creator_name
@@ -369,152 +426,196 @@ app.get("/api/tasks", (req, res) => {
           OR EXISTS (SELECT 1 FROM domain_members m WHERE m.domain_id = d.id AND m.user_id = ?)
           OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
        ORDER BY t.position, t.id`,
-    )
-    .all(me, me, me, me, me) as Row[];
-  const membersQ = db.prepare(
-    "SELECT u.id, u.name, u.email FROM task_members m JOIN users u ON u.id = m.user_id WHERE m.task_id = ? ORDER BY u.name",
-  );
-  const pendingQ = db.prepare("SELECT email FROM pending_shares WHERE task_id = ?");
-  const subsQ = db.prepare("SELECT id, title, done FROM subtasks WHERE task_id = ? ORDER BY position, id");
-  res.json(
-    rows.map((t) => ({
-      id: t.id,
-      domainId: t.domain_id,
-      domainName: t.domain_name,
-      domainColor: t.domain_color,
-      title: t.title,
-      notes: t.notes,
-      status: t.status,
-      priority: t.priority,
-      dueDate: t.due_date,
-      position: t.position,
-      createdAt: t.created_at,
-      updatedAt: t.updated_at,
-      completedAt: t.completed_at,
-      creator: { id: t.creator_id, name: t.creator_name },
-      sharedWithMe: !t.via_domain,
-      members: (membersQ.all(t.id) as Row[]).map(userBrief),
-      pending: (pendingQ.all(t.id) as Row[]).map((p) => p.email),
-      subtasks: (subsQ.all(t.id) as Row[]).map((s) => ({ id: s.id, title: s.title, done: Boolean(s.done) })),
-    })),
-  );
-});
+      me,
+      me,
+      me,
+      me,
+      me,
+    );
+    const ids = rows.map((t) => t.id);
+    const [members, pending, subs] = ids.length
+      ? await Promise.all([
+          db.all(
+            "SELECT m.task_id, u.id, u.name, u.email FROM task_members m JOIN users u ON u.id = m.user_id WHERE m.task_id = ANY(?::int[]) ORDER BY u.name",
+            ids,
+          ),
+          db.all("SELECT task_id, email FROM pending_shares WHERE task_id = ANY(?::int[])", ids),
+          db.all("SELECT id, task_id, title, done FROM subtasks WHERE task_id = ANY(?::int[]) ORDER BY position, id", ids),
+        ])
+      : [[], [], []];
+    res.json(
+      rows.map((t) => ({
+        id: t.id,
+        domainId: t.domain_id,
+        domainName: t.domain_name,
+        domainColor: t.domain_color,
+        title: t.title,
+        notes: t.notes,
+        status: t.status,
+        priority: t.priority,
+        dueDate: t.due_date,
+        position: t.position,
+        createdAt: t.created_at,
+        updatedAt: t.updated_at,
+        completedAt: t.completed_at,
+        creator: { id: t.creator_id, name: t.creator_name },
+        sharedWithMe: !t.via_domain,
+        members: members.filter((m) => m.task_id === t.id).map(userBrief),
+        pending: pending.filter((p) => p.task_id === t.id).map((p) => p.email),
+        subtasks: subs.filter((s) => s.task_id === t.id).map((s) => ({ id: s.id, title: s.title, done: s.done })),
+      })),
+    );
+  }),
+);
 
-app.post("/api/tasks", (req, res) => {
-  const domainId = idParam(req.body?.domainId);
-  if (!domainRole(uid(req), domainId)) return res.status(404).json({ error: "Domain not found" });
-  const title = str(req.body?.title, 300);
-  if (!title) return res.status(400).json({ error: "Give the task a title." });
-  const status = ["todo", "doing", "done"].includes(req.body?.status) ? req.body.status : "todo";
-  const priority = [0, 1, 2, 3].includes(req.body?.priority) ? req.body.priority : 0;
-  const due = isDate(req.body?.dueDate) ? req.body.dueDate : null;
-  const pos = (db.prepare("SELECT COALESCE(MIN(position), 0) - 1 AS p FROM tasks WHERE domain_id = ?").get(domainId) as Row).p;
-  const id = db
-    .prepare(
-      "INSERT INTO tasks (domain_id, creator_id, title, notes, status, priority, due_date, position, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .run(domainId, uid(req), title, str(req.body?.notes, 5000), status, priority, due, pos, status === "done" ? new Date().toISOString() : null)
-    .lastInsertRowid;
-  res.json({ id: Number(id) });
-});
+app.post(
+  "/api/tasks",
+  h(async (req, res) => {
+    const domainId = idParam(req.body?.domainId);
+    if (!(await domainRole(uid(req), domainId))) return res.status(404).json({ error: "Domain not found" });
+    const title = str(req.body?.title, 300);
+    if (!title) return res.status(400).json({ error: "Give the task a title." });
+    const status = ["todo", "doing", "done"].includes(req.body?.status) ? req.body.status : "todo";
+    const priority = [0, 1, 2, 3].includes(req.body?.priority) ? req.body.priority : 0;
+    const due = isDate(req.body?.dueDate) ? req.body.dueDate : null;
+    const pos = (await db.one("SELECT COALESCE(MIN(position), 0) - 1 AS p FROM tasks WHERE domain_id = ?", domainId))!.p;
+    const row = await db.one(
+      "INSERT INTO tasks (domain_id, creator_id, title, notes, status, priority, due_date, position, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+      domainId,
+      uid(req),
+      title,
+      str(req.body?.notes, 5000),
+      status,
+      priority,
+      due,
+      pos,
+      status === "done" ? new Date().toISOString() : null,
+    );
+    res.json({ id: row!.id });
+  }),
+);
 
-app.patch("/api/tasks/:id", (req, res) => {
-  const id = idParam(req.params.id);
-  const acc = taskAccess(uid(req), id);
-  if (!acc) return res.status(404).json({ error: "Not found" });
-  const b = req.body || {};
-  const sets: string[] = [];
-  const vals: unknown[] = [];
-  const set = (col: string, v: unknown) => {
-    sets.push(`${col} = ?`);
-    vals.push(v);
-  };
-  if (typeof b.title === "string" && str(b.title, 300)) set("title", str(b.title, 300));
-  if (typeof b.notes === "string") set("notes", str(b.notes, 5000));
-  if (["todo", "doing", "done"].includes(b.status)) {
-    set("status", b.status);
-    if (b.status === "done" && acc.task.status !== "done") set("completed_at", new Date().toISOString());
-    if (b.status !== "done") set("completed_at", null);
-  }
-  if ([0, 1, 2, 3].includes(b.priority)) set("priority", b.priority);
-  if (b.dueDate === null || isDate(b.dueDate)) set("due_date", b.dueDate);
-  if (typeof b.position === "number" && Number.isFinite(b.position)) set("position", b.position);
-  if (b.domainId !== undefined) {
-    const target = idParam(b.domainId);
-    if (!acc.viaDomain || !domainRole(uid(req), target))
-      return res.status(403).json({ error: "You can't move this task there." });
-    set("domain_id", target);
-  }
-  if (sets.length) {
-    set("updated_at", new Date().toISOString());
-    db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...vals, id);
-  }
-  res.json({ ok: true });
-});
+app.patch(
+  "/api/tasks/:id",
+  h(async (req, res) => {
+    const id = idParam(req.params.id);
+    const acc = await taskAccess(uid(req), id);
+    if (!acc) return res.status(404).json({ error: "Not found" });
+    const b = req.body || {};
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+    const set = (col: string, v: unknown) => {
+      sets.push(`${col} = ?`);
+      vals.push(v);
+    };
+    if (typeof b.title === "string" && str(b.title, 300)) set("title", str(b.title, 300));
+    if (typeof b.notes === "string") set("notes", str(b.notes, 5000));
+    if (["todo", "doing", "done"].includes(b.status)) {
+      set("status", b.status);
+      if (b.status === "done" && acc.task.status !== "done") set("completed_at", new Date().toISOString());
+      if (b.status !== "done") set("completed_at", null);
+    }
+    if ([0, 1, 2, 3].includes(b.priority)) set("priority", b.priority);
+    if (b.dueDate === null || isDate(b.dueDate)) set("due_date", b.dueDate);
+    if (typeof b.position === "number" && Number.isFinite(b.position)) set("position", b.position);
+    if (b.domainId !== undefined) {
+      const target = idParam(b.domainId);
+      if (!acc.viaDomain || !(await domainRole(uid(req), target)))
+        return res.status(403).json({ error: "You can't move this task there." });
+      set("domain_id", target);
+    }
+    if (sets.length) {
+      set("updated_at", new Date().toISOString());
+      await db.run(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`, ...vals, id);
+    }
+    res.json({ ok: true });
+  }),
+);
 
-app.delete("/api/tasks/:id", (req, res) => {
-  const id = idParam(req.params.id);
-  const acc = taskAccess(uid(req), id);
-  if (!acc) return res.status(404).json({ error: "Not found" });
-  if (!acc.viaDomain && acc.task.creator_id !== uid(req))
-    return res.status(403).json({ error: "Only people in the task's domain can delete it." });
-  db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
-  res.json({ ok: true });
-});
+app.delete(
+  "/api/tasks/:id",
+  h(async (req, res) => {
+    const id = idParam(req.params.id);
+    const acc = await taskAccess(uid(req), id);
+    if (!acc) return res.status(404).json({ error: "Not found" });
+    if (!acc.viaDomain && acc.task.creator_id !== uid(req))
+      return res.status(403).json({ error: "Only people in the task's domain can delete it." });
+    await db.run("DELETE FROM tasks WHERE id = ?", id);
+    res.json({ ok: true });
+  }),
+);
 
-app.post("/api/tasks/:id/members", (req, res) => {
-  const id = idParam(req.params.id);
-  const acc = taskAccess(uid(req), id);
-  if (!acc) return res.status(404).json({ error: "Not found" });
-  share(req, res, "task", id, acc.task.title);
-});
+app.post(
+  "/api/tasks/:id/members",
+  h(async (req, res) => {
+    const id = idParam(req.params.id);
+    const acc = await taskAccess(uid(req), id);
+    if (!acc) return res.status(404).json({ error: "Not found" });
+    await share(req, res, "task", id, acc.task.title);
+  }),
+);
 
-app.delete("/api/tasks/:id/members/:userId", (req, res) => {
-  const id = idParam(req.params.id);
-  const target = idParam(req.params.userId);
-  const acc = taskAccess(uid(req), id);
-  if (!acc || (!acc.viaDomain && target !== uid(req))) return res.status(403).json({ error: "Not allowed" });
-  db.prepare("DELETE FROM task_members WHERE task_id = ? AND user_id = ?").run(id, target);
-  res.json({ ok: true });
-});
+app.delete(
+  "/api/tasks/:id/members/:userId",
+  h(async (req, res) => {
+    const id = idParam(req.params.id);
+    const target = idParam(req.params.userId);
+    const acc = await taskAccess(uid(req), id);
+    if (!acc || (!acc.viaDomain && target !== uid(req))) return res.status(403).json({ error: "Not allowed" });
+    await db.run("DELETE FROM task_members WHERE task_id = ? AND user_id = ?", id, target);
+    res.json({ ok: true });
+  }),
+);
 
-app.delete("/api/tasks/:id/pending", (req, res) => {
-  const id = idParam(req.params.id);
-  if (!taskAccess(uid(req), id)) return res.status(404).json({ error: "Not found" });
-  db.prepare("DELETE FROM pending_shares WHERE task_id = ? AND email = ?").run(id, cleanEmail(req.body?.email));
-  res.json({ ok: true });
-});
+app.delete(
+  "/api/tasks/:id/pending",
+  h(async (req, res) => {
+    const id = idParam(req.params.id);
+    if (!(await taskAccess(uid(req), id))) return res.status(404).json({ error: "Not found" });
+    await db.run("DELETE FROM pending_shares WHERE task_id = ? AND email = ?", id, cleanEmail(req.body?.email));
+    res.json({ ok: true });
+  }),
+);
 
-app.post("/api/tasks/:id/subtasks", (req, res) => {
-  const id = idParam(req.params.id);
-  if (!taskAccess(uid(req), id)) return res.status(404).json({ error: "Not found" });
-  const title = str(req.body?.title, 300);
-  if (!title) return res.status(400).json({ error: "Empty item" });
-  const pos = (db.prepare("SELECT COALESCE(MAX(position), 0) + 1 AS p FROM subtasks WHERE task_id = ?").get(id) as Row).p;
-  const sid = db.prepare("INSERT INTO subtasks (task_id, title, position) VALUES (?, ?, ?)").run(id, title, pos).lastInsertRowid;
-  res.json({ id: Number(sid) });
-});
+app.post(
+  "/api/tasks/:id/subtasks",
+  h(async (req, res) => {
+    const id = idParam(req.params.id);
+    if (!(await taskAccess(uid(req), id))) return res.status(404).json({ error: "Not found" });
+    const title = str(req.body?.title, 300);
+    if (!title) return res.status(400).json({ error: "Empty item" });
+    const pos = (await db.one("SELECT COALESCE(MAX(position), 0) + 1 AS p FROM subtasks WHERE task_id = ?", id))!.p;
+    const row = await db.one("INSERT INTO subtasks (task_id, title, position) VALUES (?, ?, ?) RETURNING id", id, title, pos);
+    res.json({ id: row!.id });
+  }),
+);
 
-function subAccess(req: Request) {
-  const s = db.prepare("SELECT * FROM subtasks WHERE id = ?").get(idParam(req.params.id)) as Row | undefined;
-  return s && taskAccess(uid(req), s.task_id) ? s : null;
+async function subAccess(req: Request) {
+  const s = await db.one("SELECT * FROM subtasks WHERE id = ?", idParam(req.params.id));
+  return s && (await taskAccess(uid(req), s.task_id)) ? s : null;
 }
 
-app.patch("/api/subtasks/:id", (req, res) => {
-  const s = subAccess(req);
-  if (!s) return res.status(404).json({ error: "Not found" });
-  if (typeof req.body?.done === "boolean") db.prepare("UPDATE subtasks SET done = ? WHERE id = ?").run(req.body.done ? 1 : 0, s.id);
-  const title = str(req.body?.title, 300);
-  if (title) db.prepare("UPDATE subtasks SET title = ? WHERE id = ?").run(title, s.id);
-  res.json({ ok: true });
-});
+app.patch(
+  "/api/subtasks/:id",
+  h(async (req, res) => {
+    const s = await subAccess(req);
+    if (!s) return res.status(404).json({ error: "Not found" });
+    if (typeof req.body?.done === "boolean") await db.run("UPDATE subtasks SET done = ? WHERE id = ?", req.body.done, s.id);
+    const title = str(req.body?.title, 300);
+    if (title) await db.run("UPDATE subtasks SET title = ? WHERE id = ?", title, s.id);
+    res.json({ ok: true });
+  }),
+);
 
-app.delete("/api/subtasks/:id", (req, res) => {
-  const s = subAccess(req);
-  if (!s) return res.status(404).json({ error: "Not found" });
-  db.prepare("DELETE FROM subtasks WHERE id = ?").run(s.id);
-  res.json({ ok: true });
-});
+app.delete(
+  "/api/subtasks/:id",
+  h(async (req, res) => {
+    const s = await subAccess(req);
+    if (!s) return res.status(404).json({ error: "Not found" });
+    await db.run("DELETE FROM subtasks WHERE id = ?", s.id);
+    res.json({ ok: true });
+  }),
+);
 
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "Not found" });
@@ -539,6 +640,16 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: "Something went wrong." });
 });
 
-app.listen(PORT, () => {
-  console.log(`Avi Tasks listening on :${PORT} (email sign-in ${emailEnabled ? "on" : "off"})`);
-});
+migrate()
+  .then(() => {
+    const server = app.listen(PORT, () => {
+      console.log(`Avi Tasks listening on :${PORT} (email sign-in ${emailEnabled ? "on" : "off"})`);
+    });
+    process.on("SIGTERM", () => {
+      server.close(() => void pool.end());
+    });
+  })
+  .catch((e) => {
+    console.error("Database setup failed:", e.message);
+    process.exit(1);
+  });
