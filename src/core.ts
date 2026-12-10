@@ -298,7 +298,9 @@ export async function share(me: Actor, kind: "domain" | "task", targetId: number
   } else {
     label = (await mustTask(me.id, targetId)).task.title;
   }
-  const other = await db.one("SELECT id FROM users WHERE email = ?", email);
+  // An account whose owner never confirmed the email is treated like no account: the share waits
+  // until someone proves they own the address.
+  const other = await db.one("SELECT id FROM users WHERE email = ? AND email_verified", email);
   if (other) {
     if (kind === "domain")
       await db.run("INSERT INTO domain_members (domain_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING", targetId, other.id);

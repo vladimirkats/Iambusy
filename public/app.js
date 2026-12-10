@@ -167,7 +167,7 @@ function renderAuth() {
   let body;
   if (a.step === "code") {
     body = `
-      <p class="auth-sub">We sent a 6-digit code to <b>${esc(a.email)}</b>.</p>
+      <p class="auth-sub">${a.purpose === "signup" ? "To confirm your email, enter" : "Enter"} the 6-digit code we sent to <b>${esc(a.email)}</b>.</p>
       <form data-form="code-verify">
         <label class="field"><input class="input code-input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" required autofocus></label>
         <div class="form-error"></div>
@@ -204,7 +204,13 @@ async function submitAuth(form) {
   try {
     const kind = form.dataset.form;
     if (kind === "login") await api("POST", "/api/auth/login", { email: f.email, password: f.password });
-    if (kind === "register") await api("POST", "/api/auth/register", f);
+    if (kind === "register") {
+      const r = await api("POST", "/api/auth/register", f);
+      if (r.verify) {
+        S.auth = { ...S.auth, email: String(f.email).trim(), step: "code", purpose: "signup" };
+        return renderAuth();
+      }
+    }
     if (kind === "code-verify") await api("POST", "/api/auth/code/verify", { email: S.auth.email, code: f.code });
     await boot();
   } catch (e) {
@@ -591,6 +597,7 @@ async function accountModal() {
       <div class="person" style="margin-bottom:12px">${avatar(S.me, "lg")}<div class="who"><b>${esc(S.me.name)}</b><small>${esc(S.me.email)}</small></div></div>
       <form data-form="me-save">
         <label class="field"><span>Name</span><input class="input" name="name" value="${esc(S.me.name)}" maxlength="60"></label>
+        ${S.me.hasPassword ? `<label class="field"><span>Current password</span><input class="input" name="currentPassword" type="password" autocomplete="current-password" placeholder="Needed to set a new one"></label>` : ""}
         <label class="field"><span>${S.me.hasPassword ? "New password" : "Set a password (optional)"}</span><input class="input" name="password" type="password" minlength="8" autocomplete="new-password" placeholder="At least 8 characters"></label>
         <button class="btn primary block" type="submit">Save</button>
       </form>
@@ -654,7 +661,7 @@ document.addEventListener("click", async (e) => {
   try {
     switch (act) {
       case "auth-mode": S.auth.mode = el.dataset.mode; renderAuth(); break;
-      case "auth-back": S.auth.step = "form"; renderAuth(); break;
+      case "auth-back": S.auth.step = "form"; S.auth.purpose = ""; renderAuth(); break;
       case "code-request": await requestCode(); break;
       case "close": closeModal(); break;
       case "toggle": {
@@ -771,7 +778,7 @@ document.addEventListener("submit", async (e) => {
       case "task-share": await share(`/api/tasks/${S.modal.id}/members`, f.email.trim()); await refresh({ modal: true }); break;
       case "sub-add": if (f.title.trim()) { await api("POST", `/api/tasks/${S.modal.id}/subtasks`, { title: f.title }); await refresh({ modal: true }); $modal.querySelector("form[data-form=sub-add] input")?.focus(); } break;
       case "me-save": {
-        await api("PATCH", "/api/me", { name: f.name, password: f.password || undefined });
+        await api("PATCH", "/api/me", { name: f.name, password: f.password || undefined, currentPassword: f.currentPassword || undefined });
         S.me = await api("GET", "/api/me");
         closeModal(); render(); toast("Saved");
         break;

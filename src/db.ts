@@ -125,6 +125,20 @@ CREATE TABLE IF NOT EXISTS pending_shares (
 );
 CREATE INDEX IF NOT EXISTS pending_shares_email ON pending_shares(email);
 
+-- Whether the user proved they own their email (by a code sent to it). Accounts made before
+-- this column existed count as verified; new ones start unverified.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE users ALTER COLUMN email_verified SET DEFAULT false;
+
+-- Sign-ups with a password wait here until the emailed code confirms the address.
+CREATE TABLE IF NOT EXISTS pending_signups (
+  email TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  expires_at BIGINT NOT NULL
+);
+
 -- Claude connector: OAuth clients registered by Claude (dynamic client registration),
 -- one-time authorization codes and access/refresh tokens. Codes and tokens are stored hashed.
 CREATE TABLE IF NOT EXISTS oauth_clients (
@@ -173,4 +187,11 @@ export async function cleanup() {
   await db.run("DELETE FROM login_codes WHERE expires_at < ?", now);
   await db.run("DELETE FROM oauth_codes WHERE expires_at < ?", now);
   await db.run("DELETE FROM oauth_tokens WHERE expires_at < ?", now);
+  await db.run("DELETE FROM pending_signups WHERE expires_at < ?", now);
+  // Apps that registered but were never connected.
+  await db.run(
+    `DELETE FROM oauth_clients c WHERE c.created_at < now() - interval '1 day'
+       AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.client_id = c.client_id)
+       AND NOT EXISTS (SELECT 1 FROM oauth_codes o WHERE o.client_id = c.client_id)`,
+  );
 }

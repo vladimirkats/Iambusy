@@ -1,7 +1,7 @@
 // Browser sessions (cookie "sid") and accounts. Shared by the web app and the OAuth pages.
 import type { Request, Response } from "express";
 import { createHash, randomBytes } from "node:crypto";
-import { db, tx } from "./db.js";
+import { db, tx, type Db } from "./db.js";
 import type { Actor } from "./core.js";
 
 export const SESSION_DAYS = 60;
@@ -42,17 +42,49 @@ export async function sessionUser(req: Request): Promise<Actor | null> {
   return (row as Actor) || null;
 }
 
-export function createUser(email: string, name: string, passwordHash: string | null): Promise<number> {
+/** Gives a verified user what was shared with their email before they had (or verified) an account. */
+export async function applyPendingShares(q: Db, userId: number, email: string) {
+  for (const p of await q.all("SELECT * FROM pending_shares WHERE email = ?", email)) {
+    if (p.domain_id) await q.run("INSERT INTO domain_members (domain_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING", p.domain_id, userId);
+    if (p.task_id) await q.run("INSERT INTO task_members (task_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING", p.task_id, userId);
+  }
+  await q.run("DELETE FROM pending_shares WHERE email = ?", email);
+}
+
+export function createUser(email: string, name: string, passwordHash: string | null, verified: boolean): Promise<number> {
   return tx(async (q) => {
-    const id = (await q.one("INSERT INTO users (email, name, password_hash) VALUES (?, ?, ?) RETURNING id", email, name, passwordHash))!.id as number;
+    const id = (await q.one(
+      "INSERT INTO users (email, name, password_hash, email_verified) VALUES (?, ?, ?, ?) RETURNING id",
+      email,
+      name,
+      passwordHash,
+      verified,
+    ))!.id as number;
     await q.run("INSERT INTO domains (owner_id, name, color, position) VALUES (?, 'Personal', '#22a06b', 1)", id);
-    // Apply shares that were sent to this email before the account existed.
-    for (const p of await q.all("SELECT * FROM pending_shares WHERE email = ?", email)) {
-      if (p.domain_id) await q.run("INSERT INTO domain_members (domain_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING", p.domain_id, id);
-      if (p.task_id) await q.run("INSERT INTO task_members (task_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING", p.task_id, id);
-    }
-    await q.run("DELETE FROM pending_shares WHERE email = ?", email);
+    // Only someone who proved they own the email gets what was shared with it.
+    if (verified) await applyPendingShares(q, id, email);
     return id;
+  });
+}
+
+/**
+ * The owner of the email just proved it with a code. If the account was unverified, whoever made it
+ * may not have been them: their password and every session and app token are dropped.
+ */
+export function verifyAccount(userId: number, email: string, newPasswordHash: string | null, name?: string) {
+  return tx(async (q) => {
+    const u = (await q.one("SELECT email_verified FROM users WHERE id = ?", userId))!;
+    if (!u.email_verified) {
+      await q.run(
+        "UPDATE users SET email_verified = true, password_hash = ?, name = COALESCE(?, name) WHERE id = ?",
+        newPasswordHash,
+        name || null,
+        userId,
+      );
+      await q.run("DELETE FROM sessions WHERE user_id = ?", userId);
+      await q.run("DELETE FROM oauth_tokens WHERE user_id = ?", userId);
+      await applyPendingShares(q, userId, email);
+    }
   });
 }
 

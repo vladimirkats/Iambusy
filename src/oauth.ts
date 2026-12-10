@@ -36,6 +36,21 @@ function okRedirect(u: unknown): u is string {
   }
 }
 
+// Where Claude's apps return after sign-in. An app with another return address may still connect,
+// but the consent page names it by that address and warns, since anyone can register a name.
+const CLAUDE_HOSTS = ["claude.ai", "claude.com"];
+const LOOPBACK = ["localhost", "127.0.0.1", "[::1]"];
+function knownApp(redirectUri: string): string | null {
+  try {
+    const u = new URL(redirectUri);
+    if (u.protocol === "https:" && CLAUDE_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith("." + h))) return "Claude";
+    if (u.protocol === "http:" && LOOPBACK.includes(u.hostname)) return "an app on this computer";
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
 const hits = new Map<string, number[]>();
 function limited(key: string, max: number, windowMs: number) {
   const t = Date.now();
@@ -233,17 +248,26 @@ oauthRouter.get("/oauth/authorize", async (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     const check = await checkAuthRequest(req.query as Record<string, unknown>);
     if ("error" in check) return res.status(400).send(page("Can't connect", `<h2>Can't connect</h2><p class="muted">${esc(check.error!)}</p>`));
-    if ("redirectError" in check) return res.redirect(302, check.redirectError!);
+    // Errors before the user has done anything are shown here, never sent to the app's address:
+    // registration is open to anyone, so that would make this page an open redirect.
+    if ("redirectError" in check)
+      return res.status(400).send(page("Can't connect", `<h2>Can't connect</h2><p class="muted">The app sent an incomplete request (PKCE S256 is required). Try connecting again from the app.</p>`));
     const user = await sessionUser(req);
     if (!user) return res.redirect(302, `/?return=${encodeURIComponent(req.originalUrl)}`);
     const { client, params } = check;
     const host = hostOf(params.redirect_uri);
+    const known = knownApp(params.redirect_uri);
+    const label = known === "Claude" ? "Claude" : known ? `${client.name} (${known})` : `an app at ${host}`;
+    const warning = known
+      ? ""
+      : `<div class="consent-warn"><b>I'm busy doesn't recognise this app.</b> It calls itself “${esc(client.name)}”, but anyone can pick a name. Allow it only if you just added I'm busy as a connector yourself.</div>`;
     res.send(
       page(
         "Allow access",
         `<div class="auth-hero"><span class="mascot" style="--s:84px"><span class="m-bg"></span><img src="/mascot.webp" alt=""></span></div>
-        <h2 class="consent-title">Allow <b>${esc(client.name)}</b> to use your I'm busy?</h2>
+        <h2 class="consent-title">Allow <b>${esc(label)}</b> to use your I'm busy?</h2>
         <p class="muted consent-host">It will return to <b>${esc(host)}</b></p>
+        ${warning}
         <ul class="consent-list">
           <li>See your domains and tasks, including ones shared with you</li>
           <li>Create, update, complete and delete tasks</li>

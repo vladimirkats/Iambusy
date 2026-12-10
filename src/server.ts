@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { db, migrate, cleanup, pool } from "./db.js";
 import { emailEnabled, sendLoginCode } from "./mail.js";
-import { cookies, createUser, nameFromEmail, sessionUser, sha, startSession } from "./session.js";
+import { cookies, createUser, nameFromEmail, sessionUser, sha, startSession, verifyAccount } from "./session.js";
 import * as core from "./core.js";
 import { AppError, cleanEmail, validEmail, str, idOf, type Actor } from "./core.js";
 import { oauthRouter, connectedApps, revokeApp } from "./oauth.js";
@@ -99,19 +99,67 @@ app.get("/api/config", (_req, res) => {
   res.json({ emailLogin: emailEnabled });
 });
 
+// Sends a 6-digit code to an email and returns its hash. Throws AppError with a readable reason when it can't.
+async function sendCode(email: string): Promise<string> {
+  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+  const codeHash = sha(email + ":" + code);
+  await db.run(
+    "INSERT INTO login_codes (email, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0) ON CONFLICT (email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0",
+    email,
+    codeHash,
+    now() + 600_000,
+  );
+  try {
+    await sendLoginCode(email, code);
+  } catch (e) {
+    const err = e as Error & { code?: string; responseCode?: number };
+    console.error("code email failed", err.code, err.responseCode, err.message);
+    // Say why, without any secret: a wrong SMTP login is a setup problem, not the user's.
+    const why =
+      err.code === "EAUTH"
+        ? "The app's email account refused the sign-in (check SMTP_USER and the app password)."
+        : err.code === "ETIMEDOUT" || err.code === "ECONNECTION" || err.code === "ESOCKET" || err.code === "EDNS"
+          ? "The app couldn't reach its mail server."
+          : "The mail server refused the message.";
+    throw new AppError(502, `Couldn't send the email. ${why}`);
+  }
+  return codeHash;
+}
+
 app.post(
   "/api/auth/register",
   h(async (req, res) => {
     const email = cleanEmail(req.body?.email);
     const name = str(req.body?.name, 60) || nameFromEmail(email);
     const password = typeof req.body?.password === "string" ? req.body.password : "";
-    if (limited(`reg:${req.ip}`, 10, 3600_000)) return res.status(429).json({ error: "Too many attempts. Try again later." });
+    if (limited(`reg:${req.ip}`, 10, 3600_000) || limited(`reg:${email}`, 5, 3600_000))
+      return res.status(429).json({ error: "Too many attempts. Try again later." });
     if (!validEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
     if (password.length < 8 || password.length > 200)
       return res.status(400).json({ error: "Password must be at least 8 characters." });
-    if (await db.one("SELECT id FROM users WHERE email = ?", email))
+    const existing = await db.one("SELECT id, email_verified FROM users WHERE email = ?", email);
+    if (existing?.email_verified)
       return res.status(409).json({ error: "This email already has an account. Sign in instead." });
-    const id = await createUser(email, name, await bcrypt.hash(password, 11));
+    const hash = await bcrypt.hash(password, 11);
+    if (emailEnabled) {
+      // Prove the address first: the account is made (or taken over from an unverified one)
+      // only when the emailed code comes back.
+      // The sign-up is tied to this one code: a code asked for later (a plain sign-in) never
+      // completes it, so nobody can plant a password on someone else's address.
+      const codeHash = await sendCode(email);
+      await db.run(
+        "INSERT INTO pending_signups (email, name, password_hash, code_hash, expires_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (email) DO UPDATE SET name = excluded.name, password_hash = excluded.password_hash, code_hash = excluded.code_hash, expires_at = excluded.expires_at",
+        email,
+        name,
+        hash,
+        codeHash,
+        now() + 600_000,
+      );
+      return res.json({ verify: true });
+    }
+    // Without email the address can't be checked: the account works but gets nothing shared with that email.
+    if (existing) return res.status(409).json({ error: "This email already has an account. Sign in instead." });
+    const id = await createUser(email, name, hash, false);
     await startSession(req, res, id);
     res.json({ ok: true });
   }),
@@ -143,27 +191,9 @@ app.post(
     if (!validEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
     if (limited(`code:${req.ip}`, 10, 900_000) || limited(`code:${email}`, 5, 900_000))
       return res.status(429).json({ error: "Too many codes requested. Try again in a few minutes." });
-    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
-    await db.run(
-      "INSERT INTO login_codes (email, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0) ON CONFLICT (email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0",
-      email,
-      sha(email + ":" + code),
-      now() + 600_000,
-    );
-    try {
-      await sendLoginCode(email, code);
-    } catch (e) {
-      const err = e as Error & { code?: string; responseCode?: number };
-      console.error("code email failed", err.code, err.responseCode, err.message);
-      // Say why, without any secret: a wrong SMTP login is a setup problem, not the user's.
-      const why =
-        err.code === "EAUTH"
-          ? "The app's email account refused the sign-in (check SMTP_USER and the app password)."
-          : err.code === "ETIMEDOUT" || err.code === "ECONNECTION" || err.code === "ESOCKET" || err.code === "EDNS"
-            ? "The app couldn't reach its mail server."
-            : "The mail server refused the message.";
-      return res.status(502).json({ error: `Couldn't send the email. ${why}`, code: err.code || null });
-    }
+    await sendCode(email);
+    // A plain sign-in code never completes a pending sign-up with a password.
+    await db.run("DELETE FROM pending_signups WHERE email = ?", email);
     res.json({ ok: true });
   }),
 );
@@ -173,18 +203,32 @@ app.post(
   h(async (req, res) => {
     const email = cleanEmail(req.body?.email);
     const code = str(req.body?.code, 12).replace(/\s/g, "");
-    const row = await db.one("SELECT * FROM login_codes WHERE email = ?", email);
-    if (!row || Number(row.expires_at) < now() || row.attempts >= 5)
-      return res.status(401).json({ error: "The code expired. Ask for a new one." });
+    if (limited(`verify:${email}`, 10, 900_000) || limited(`verify:${req.ip}`, 30, 900_000))
+      return res.status(429).json({ error: "Too many tries. Ask for a new code in a few minutes." });
+    // Count the attempt before comparing, in one statement, so parallel guesses can't skip the limit.
+    const row = await db.one(
+      "UPDATE login_codes SET attempts = attempts + 1 WHERE email = ? AND attempts < 5 AND expires_at > ? RETURNING code_hash",
+      email,
+      now(),
+    );
+    if (!row) return res.status(401).json({ error: "The code expired. Ask for a new one." });
     const a = Buffer.from(row.code_hash, "hex");
     const b = Buffer.from(sha(email + ":" + code), "hex");
-    if (!timingSafeEqual(a, b)) {
-      await db.run("UPDATE login_codes SET attempts = attempts + 1 WHERE email = ?", email);
-      return res.status(401).json({ error: "Wrong code." });
-    }
+    if (!timingSafeEqual(a, b)) return res.status(401).json({ error: "Wrong code." });
     await db.run("DELETE FROM login_codes WHERE email = ?", email);
-    const user = await db.one("SELECT id FROM users WHERE email = ?", email);
-    const id = user ? user.id : await createUser(email, nameFromEmail(email), null);
+    const signup = await db.one(
+      "DELETE FROM pending_signups WHERE email = ? AND code_hash = ? AND expires_at > ? RETURNING name, password_hash",
+      email,
+      row.code_hash,
+      now(),
+    );
+    const user = await db.one("SELECT id, email_verified FROM users WHERE email = ?", email);
+    let id: number;
+    if (!user) id = await createUser(email, signup?.name || nameFromEmail(email), signup?.password_hash || null, true);
+    else {
+      id = user.id;
+      if (!user.email_verified) await verifyAccount(id, email, signup?.password_hash || null, signup?.name);
+    }
     await startSession(req, res, id);
     res.json({ ok: true, isNew: !user });
   }),
@@ -222,7 +266,18 @@ app.patch(
     if (typeof req.body?.password === "string" && req.body.password) {
       if (req.body.password.length < 8 || req.body.password.length > 200)
         return res.status(400).json({ error: "Password must be at least 8 characters." });
+      const u = (await db.one("SELECT password_hash FROM users WHERE id = ?", uid(req)))!;
+      if (limited(`pw:${uid(req)}`, 10, 900_000)) return res.status(429).json({ error: "Too many attempts. Try again later." });
+      if (u.password_hash) {
+        const current = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+        if (!(await bcrypt.compare(current, u.password_hash)))
+          return res.status(403).json({ error: "Your current password is wrong." });
+      }
       await db.run("UPDATE users SET password_hash = ? WHERE id = ?", await bcrypt.hash(req.body.password, 11), uid(req));
+      // Sign out everywhere else, including connected apps (Claude).
+      const token = cookies(req).sid;
+      await db.run("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?", uid(req), sha(token || ""));
+      await db.run("DELETE FROM oauth_tokens WHERE user_id = ?", uid(req));
     }
     res.json({ ok: true });
   }),
