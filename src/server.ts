@@ -211,8 +211,16 @@ app.post(
     try {
       await sendLoginCode(email, code);
     } catch (e) {
-      console.error("code email failed", (e as Error).message);
-      return res.status(502).json({ error: "Couldn't send the email. Try again." });
+      const err = e as Error & { code?: string; responseCode?: number };
+      console.error("code email failed", err.code, err.responseCode, err.message);
+      // Say why, without any secret: a wrong SMTP login is a setup problem, not the user's.
+      const why =
+        err.code === "EAUTH"
+          ? "The app's email account refused the sign-in (check SMTP_USER and the app password)."
+          : err.code === "ETIMEDOUT" || err.code === "ECONNECTION" || err.code === "ESOCKET" || err.code === "EDNS"
+            ? "The app couldn't reach its mail server."
+            : "The mail server refused the message.";
+      return res.status(502).json({ error: `Couldn't send the email. ${why}`, code: err.code || null });
     }
     res.json({ ok: true });
   }),
