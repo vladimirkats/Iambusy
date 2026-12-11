@@ -30,15 +30,14 @@ const mock = http.createServer((req, res) => {
 });
 await new Promise((r) => mock.listen(MOCK, "127.0.0.1", r));
 
-process.env.SMOKE_PORT = "8098";
-process.env.SMOKE_ENV = JSON.stringify({
+const settings = {
   MS_CLIENT_ID: "test-client",
   MS_CLIENT_SECRET: "test-secret",
   TOKEN_KEY: randomBytes(32).toString("base64"),
   MS_LOGIN_BASE: `http://127.0.0.1:${MOCK}/login`,
   MS_GRAPH_BASE: `http://127.0.0.1:${MOCK}/graph`,
   APP_TIMEZONE: "Europe/Rome",
-});
+};
 const { run } = await import("./smoke.mjs");
 
 await run(async ({ call }) => {
@@ -93,7 +92,7 @@ await run(async ({ call }) => {
   await call("DELETE", "/api/microsoft");
   assert.equal((await call("GET", "/api/microsoft")).data.connected, false);
   console.log("calendar: ok");
-});
+}, { port: 8098, settings });
 
 mock.close();
 process.exit(0);
