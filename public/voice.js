@@ -23,44 +23,114 @@ export function setVoiceLang(l) {
   try { localStorage.setItem("voiceLang", l); } catch {}
 }
 
-/** Listens once. onText(text, final) is called as words arrive; resolves with the final text. */
-export function listen({ lang = voiceLang(), onText } = {}) {
-  let rec;
+// How long a pause ends the phrase, and how long to wait for the first word.
+export const SILENCE_MS = 2500;
+const FIRST_WORD_MS = 8000;
+
+/**
+ * Listens until the speaker pauses (SILENCE_MS after the last word) or stop() is called.
+ * Browsers end recognition on their own after a short pause (Safari on iPhone often does);
+ * then it starts again and keeps adding to the same phrase.
+ * onText(text, final) is called as words arrive; onPause(msLeft) while waiting out a pause.
+ * Resolves with the whole text.
+ */
+export function listen({ lang = voiceLang(), onText, onPause } = {}) {
+  let rec = null;
+  let done = false;
+  let finish = () => {};
   const promise = new Promise((resolve, reject) => {
     if (!Recognition) return reject(new Error("Voice input isn't supported in this browser. Try Chrome or Safari."));
-    rec = new Recognition();
-    rec.lang = lang;
-    rec.interimResults = true;
-    rec.continuous = false;
-    rec.maxAlternatives = 1;
-    let finalText = "";
+    let before = ""; // text from earlier recognition sessions
+    let sessionFinal = "";
     let interim = "";
-    rec.onresult = (e) => {
-      interim = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const r = e.results[i];
-        if (r.isFinal) finalText += r[0].transcript;
-        else interim += r[0].transcript;
-      }
-      onText?.((finalText + interim).trim(), false);
+    let lastWord = 0;
+    const startedAt = Date.now();
+    let restarts = 0;
+    const text = () => [before, sessionFinal + interim].map((x) => x.trim()).filter(Boolean).join(" ");
+    let timer = null;
+    finish = () => {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      try { rec?.stop(); } catch {}
+      resolve(text());
     };
-    rec.onerror = (e) => {
-      const msg =
-        e.error === "not-allowed" || e.error === "service-not-allowed"
-          ? "Microphone access is blocked. Allow it in the browser settings."
-          : e.error === "no-speech"
-            ? "Didn't hear anything. Try again."
+    // Checks the clock: ends after a pause, or when nobody spoke at all.
+    timer = setInterval(() => {
+      const now = Date.now();
+      if (!lastWord) {
+        if (now - startedAt > FIRST_WORD_MS) finish();
+        return;
+      }
+      const left = SILENCE_MS - (now - lastWord);
+      if (left <= 0) finish();
+      else if (left < SILENCE_MS - 700) onPause?.(left);
+    }, 200);
+
+    const begin = () => {
+      rec = new Recognition();
+      rec.lang = lang;
+      rec.interimResults = true;
+      rec.continuous = true;
+      rec.maxAlternatives = 1;
+      sessionFinal = "";
+      interim = "";
+      rec.onresult = (e) => {
+        let fin = "";
+        interim = "";
+        // Rebuild from all results: some browsers resend earlier ones.
+        for (let i = 0; i < e.results.length; i++) {
+          const r = e.results[i];
+          if (r.isFinal) fin += r[0].transcript;
+          else interim += r[0].transcript;
+        }
+        sessionFinal = fin;
+        lastWord = Date.now();
+        onText?.(text(), false);
+      };
+      rec.onerror = (e) => {
+        if (done) return;
+        if (e.error === "no-speech" || e.error === "aborted") return; // onend decides what's next
+        done = true;
+        clearInterval(timer);
+        const msg =
+          e.error === "not-allowed" || e.error === "service-not-allowed"
+            ? "Microphone access is blocked. Allow it in the browser settings."
             : e.error === "network"
               ? "Voice recognition needs an internet connection."
-              : e.error === "aborted"
-                ? ""
-                : "Voice input failed. Try again.";
-      reject(new Error(msg));
+              : "Voice input failed. Try again.";
+        if (text()) resolve(text());
+        else reject(new Error(msg));
+      };
+      rec.onend = () => {
+        if (done) return;
+        // The browser stopped by itself. Keep listening while the pause is still short.
+        before = text();
+        sessionFinal = "";
+        interim = "";
+        const quietFor = lastWord ? Date.now() - lastWord : Date.now() - startedAt;
+        const limit = lastWord ? SILENCE_MS : FIRST_WORD_MS;
+        if (quietFor < limit && restarts < 20) {
+          restarts++;
+          try {
+            begin();
+          } catch {
+            finish();
+          }
+        } else finish();
+      };
+      rec.start();
     };
-    rec.onend = () => resolve((finalText || interim).trim());
-    rec.start();
+    begin();
   });
-  return { promise, stop: () => rec?.stop(), abort: () => rec?.abort() };
+  return {
+    promise,
+    stop: () => finish(),
+    abort: () => {
+      done = true;
+      try { rec?.abort(); } catch {}
+    },
+  };
 }
 
 // ---------- phrase parser ----------

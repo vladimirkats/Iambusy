@@ -669,6 +669,7 @@ function voiceSheet(text, state = "listening") {
     <div class="sheet-body voice-body">
       <button class="mic-orb ${state}" data-act="voice-stop" aria-label="Stop">${I.micBig}</button>
       <div class="voice-text ${text ? "" : "muted"}">${text ? esc(text) : state === "listening" ? "Listening… e.g. “Call the notary tomorrow, urgent, in Real estate”" : ""}</div>
+      <div class="voice-pause muted">Take your time — it waits for you to pause</div>
       <div class="voice-foot muted">${esc(name)} · change in Account</div>
       <div class="voice-actions"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="voice-stop">Done</button></div>
     </div>`, "narrow");
@@ -691,6 +692,12 @@ async function startVoice(target = "new") {
     onText: (t) => {
       const el = $modal.querySelector(".voice-text");
       if (el) { el.textContent = t; el.classList.remove("muted"); }
+      const foot = $modal.querySelector(".voice-pause");
+      if (foot) foot.textContent = "Listening… pause or press Done when you're finished";
+    },
+    onPause: (left) => {
+      const foot = $modal.querySelector(".voice-pause");
+      if (foot) foot.textContent = `Finishing in ${Math.ceil(left / 1000)}… keep talking to add more`;
     },
   });
   activeListen = l;

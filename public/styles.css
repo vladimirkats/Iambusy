@@ -396,6 +396,7 @@ button.stat:hover { transform: translateY(-1px); }
 .voice-text { font-size: 19px; font-weight: 600; min-height: 56px; max-width: 360px; line-height: 1.35; }
 .voice-text.muted { font-size: 15px; font-weight: 500; }
 .voice-foot { font-size: 12.5px; }
+.voice-pause { font-size: 13px; min-height: 18px; text-align: center; }
 .voice-actions { display: flex; gap: 8px; width: 100%; }
 .voice-actions .btn { flex: 1; height: 42px; }
 .heard { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 13.5px; }
