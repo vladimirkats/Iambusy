@@ -35,7 +35,7 @@ const INSTRUCTIONS = `I'm busy is the user's task manager. Work is grouped into 
 Calendar: I'm busy has its own calendar. Its events belong to a domain and everyone in that domain sees them. Next to them it shows the user's other calendars: Microsoft 365 (Outlook), when connected, and subscriptions by link (read-only).
 - Use list_events for "what's on my calendar", meetings, availability: it merges every calendar. Combine with list_tasks (due dates) when asked about a day or a week.
 - Use create_event for meetings, appointments and timed reminders ("remind me at 15:00 to call X" is an event with a reminder). Times are local, YYYY-MM-DDTHH:mm, in the user's time zone. A task with only a deadline stays a task.
-- create_event writes to I'm busy by default (pick the domain: "Codeport" makes it visible to the Codeport team). Use calendar "outlook" only when the user asks for Outlook or wants to invite people by email.
+- create_event writes to the calendar the user marked as default (list_events shows which; I'm busy events go to the default domain unless you pass one, and "Codeport" makes it visible to the Codeport team). Pass calendar "outlook" or "im_busy" when the user names one; inviting people by email needs Outlook.
 - Ask before delete_event, and before inviting attendees the user did not name. Inviting attendees sends them an email invitation.`;
 
 function view(t: TaskView, base: string, today: string, full = false) {
@@ -419,7 +419,7 @@ function buildServer(me: Actor, req: Request) {
           timezone: tz,
           from,
           to,
-          calendars: r.sources.map((s) => s.name),
+          calendars: r.sources.map((s) => (s.isDefault ? `${s.name} (default for new events)` : s.name)),
           ...(r.errors.length ? { unavailable: r.errors } : {}),
           count: events.length,
           events: events.map(({ webLink, notes, color, editable, sourceName, ...e }) => ({
@@ -460,20 +460,24 @@ function buildServer(me: Actor, req: Request) {
     {
       title: "Create a calendar event",
       description:
-        "Add an event (meeting, appointment, timed reminder). By default to I'm busy's calendar in a domain (everyone in the domain sees it); with calendar \"outlook\", to the user's Microsoft 365 calendar, where attendees get email invitations.",
+        "Add an event (meeting, appointment, timed reminder) to the calendar the user marked as default, unless told otherwise: I'm busy's calendar in a domain (everyone in the domain sees it), or Outlook (Microsoft 365), where attendees get email invitations.",
       inputSchema: {
         ...eventFields,
-        calendar: z.enum(["im_busy", "outlook"]).optional().describe("Default im_busy"),
-        domain: domainRef.optional().describe("For im_busy: the domain the event belongs to"),
+        calendar: z.enum(["im_busy", "outlook"]).optional().describe("Default: the calendar the user marked as default (list_events shows it)"),
+        domain: domainRef.optional().describe("For im_busy: the domain the event belongs to. Default: the user's default domain"),
         attendees: z.array(z.string().email()).max(50).optional().describe("Outlook only: emails to invite (they get an invitation email)"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
     (a) =>
       run(async () => {
-        if (a.calendar === "outlook") return { created: await ms.createEvent(me.id, toInput(a)) };
+        const d = await cal.defaults(me.id);
+        // Inviting people by email only works from Outlook, so attendees pick Outlook when it is connected.
+        const target = a.calendar === "outlook" ? "microsoft" : a.calendar === "im_busy" ? "imbusy" : a.attendees?.length && d.msStatus.connected ? "microsoft" : d.calendar;
+        if (target === "microsoft") return { created: await ms.createEvent(me.id, toInput(a)) };
         if (a.attendees?.length) throw new AppError(400, "Attendees get invitations only from Outlook: use calendar \"outlook\", or share the domain with them instead.");
-        const domainId = await core.resolveDomain(me.id, a.domain);
+        const domainId = a.domain ? await core.resolveDomain(me.id, a.domain) : d.domainId;
+        if (!domainId) throw new AppError(404, "No domains yet");
         return { created: await cal.createNative(me.id, { ...toInput(a), domainId }) };
       }),
   );

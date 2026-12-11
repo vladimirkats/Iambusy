@@ -67,6 +67,12 @@ await run(async ({ call, cookie, setCookie }) => {
   await call("POST", "/api/cal/events", { domainId: 999999, title: "Nope", start: "2030-01-03T09:00" }, { expect: 404 });
   let merged = (await call("GET", "/api/calendar?from=2030-01-01&to=2030-01-07&tz=Europe/Rome")).data;
   assert.deepEqual(merged.sources.map((x) => x.id), ["imbusy"]);
+  // Default calendar: I'm busy until changed; Outlook can't be default before it's connected.
+  assert.equal(merged.defaultCalendar, "imbusy");
+  assert.equal(merged.sources[0].isDefault, true);
+  await call("PUT", "/api/calendar/default", { calendar: "microsoft" }, { expect: 409 });
+  await call("PUT", "/api/calendar/default", { calendar: "ics-1" }, { expect: 400 });
+  assert.equal((await call("PUT", "/api/calendar/default", { domainId: team.id })).data.defaultDomainId, team.id);
   assert.equal(merged.events.length, 2);
   assert.equal(merged.events[0].title, "Trip"); // all-day first
   await call("PATCH", `/api/cal/events/${ev.id}`, { start: "2030-01-03T10:00", end: "2030-01-03T11:00", timezone: "Europe/Rome", reminderMinutes: null });
@@ -130,6 +136,10 @@ await run(async ({ call, cookie, setCookie }) => {
   assert.equal(off.allDay, true);
   assert.equal(off.end, "2030-01-04");
   assert.ok(all.events.some((x) => x.title === "Board prep"));
+  // Outlook as the default calendar, then back to I'm busy when Microsoft is disconnected.
+  const asDefault = (await call("PUT", "/api/calendar/default", { calendar: "microsoft" })).data;
+  assert.equal(asDefault.defaultCalendar, "microsoft");
+  assert.equal(asDefault.sources.find((x) => x.id === "microsoft").isDefault, true);
 
   // Create a timed event with a duration, an invitee and a reminder.
   await call("POST", "/api/events", { title: "Call with Avi", start: "2030-01-06T10:00", durationMinutes: 45, timezone: "Europe/Rome", reminderMinutes: 30, attendees: ["avia@codeport.example"] });
@@ -149,9 +159,10 @@ await run(async ({ call, cookie, setCookie }) => {
   await call("DELETE", "/api/events/AAMkTESTEVENT2bbbb");
   await call("DELETE", "/api/events/bad id", undefined, { expect: 400 });
 
-  // Disconnect.
+  // Disconnect: the default falls back to I'm busy.
   await call("DELETE", "/api/microsoft");
   assert.equal((await call("GET", "/api/microsoft")).data.connected, false);
+  assert.equal((await call("GET", "/api/calendar/sources")).data.defaultCalendar, "imbusy");
   console.log("calendar: ok");
 }, { port: 8098, settings });
 

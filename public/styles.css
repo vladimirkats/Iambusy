@@ -490,3 +490,5 @@ button.stat:hover { transform: translateY(-1px); }
 .src-chip[disabled] { cursor: default; }
 .src-chip.add { border-style: dashed; color: var(--accent); }
 [hidden] { display: none !important; }
+.src-chip .star { color: #e0a100; font-size: 12px; }
+.default-chip { background: color-mix(in srgb, #e0a100 18%, transparent); color: #a87400; font-weight: 700; }
