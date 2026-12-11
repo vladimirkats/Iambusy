@@ -23,6 +23,8 @@ Data lives in PostgreSQL. Tables are created on start. On Google Cloud, Codeport
 
 ## Tests
 
+`npm run build && DATABASE_URL=… npm test` starts the server against that database and walks the main API (sign-up, domains, tasks, checklist, sign-in required, web app, connector auth). CI runs it on every pull request with Postgres 16, plus a front-end syntax check and a Docker build.
+
 `node scripts/e2e-mcp.mjs <cookie file of user A> <cookie file of user B>` runs the whole connector flow (OAuth and every tool) against a local server with test data.
 
 ## Configuration
