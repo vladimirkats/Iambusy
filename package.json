@@ -11,7 +11,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "dev": "tsc -p tsconfig.json && node dist/server.js",
-    "test": "node scripts/smoke.mjs"
+    "test": "node scripts/smoke.mjs && node scripts/test-calendar.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

@@ -7,6 +7,7 @@ import { z } from "zod";
 import * as core from "./core.js";
 import { AppError, type Actor, type TaskView } from "./core.js";
 import { bearerUser, baseUrl, resourceMetadataUrl } from "./oauth.js";
+import * as ms from "./microsoft.js";
 
 const PRIORITY = ["none", "low", "medium", "high"] as const;
 const DEFAULT_TZ = process.env.APP_TIMEZONE || "Europe/Rome";
@@ -29,7 +30,11 @@ const INSTRUCTIONS = `I'm busy is the user's task manager. Work is grouped into 
 - To turn a document, meeting notes or a conversation into tasks, use create_tasks (one call, many tasks) and put the useful context in each task's notes.
 - To attach content to an existing task (a summary, links, a draft), use add_to_task; it appends to the notes and can add checklist items.
 - Dates are YYYY-MM-DD in the user's time zone. Resolve words like "tomorrow" or "Friday" yourself before calling.
-- Ask the user before delete_task, and before sharing with someone they did not name.`;
+- Ask the user before delete_task, and before sharing with someone they did not name.
+Calendar: the user's Microsoft 365 (Outlook) calendar, when connected. Events made here appear in Outlook and on their phone with reminders.
+- Use list_events for "what's on my calendar", meetings, availability. Combine with list_tasks (due dates) when asked about a day or a week.
+- Use create_event for meetings, appointments and timed reminders ("remind me at 15:00 to call X" is an event with a reminder). Times are local, YYYY-MM-DDTHH:mm, in the user's time zone. A task with only a deadline stays a task.
+- Ask before delete_event, and before inviting attendees the user did not name. Inviting attendees sends them an email invitation.`;
 
 function view(t: TaskView, base: string, today: string, full = false) {
   return {
@@ -368,6 +373,142 @@ function buildServer(me: Actor, req: Request) {
         const t = await core.getTask(me.id, a.task_id);
         await core.deleteTask(me.id, a.task_id);
         return { deleted: { id: t.id, title: t.title } };
+      }),
+  );
+
+  // ---------- calendar (Microsoft 365) ----------
+  const tzArg = z.string().max(60).optional().describe(`IANA time zone, default ${DEFAULT_TZ}`);
+  const local = z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/, "Use YYYY-MM-DDTHH:mm, or YYYY-MM-DD for all-day")
+    .describe("Local time YYYY-MM-DDTHH:mm, or YYYY-MM-DD for an all-day event");
+
+  server.registerTool(
+    "list_events",
+    {
+      title: "Calendar events",
+      description:
+        "Events in the user's Microsoft 365 calendar between two dates (inclusive). Default: today and the next 6 days. Times are local to the time zone.",
+      inputSchema: {
+        from: date.optional().describe("First day, YYYY-MM-DD. Default today"),
+        to: date.optional().describe("Last day, YYYY-MM-DD. Default from + 6 days"),
+        search: z.string().max(100).optional().describe("Only events whose title, location or notes contain this text"),
+        timezone: tzArg,
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    (a) =>
+      run(async () => {
+        const tz = ms.validTz(a.timezone);
+        const from = a.from || todayIn(tz);
+        const to = a.to || addDays(from, 6);
+        let events = await ms.listEvents(me.id, from, to, tz);
+        if (a.search) {
+          const q = a.search.toLowerCase();
+          events = events.filter((e) => (e.title + " " + e.location + " " + e.notes).toLowerCase().includes(q));
+        }
+        return {
+          timezone: tz,
+          from,
+          to,
+          count: events.length,
+          events: events.map(({ webLink, notes, ...e }) => ({ ...e, ...(notes ? { notes: notes.slice(0, 200) } : {}) })),
+        };
+      }),
+  );
+
+  const eventFields = {
+    title: z.string().min(1).max(250),
+    start: local,
+    end: local.optional().describe("End (same format as start). For all-day: the last day. Default: start + duration_minutes"),
+    duration_minutes: z.number().int().min(1).max(20160).optional().describe("Used when end is missing. Default 60"),
+    location: z.string().max(250).optional(),
+    notes: z.string().max(8000).optional(),
+    attendees: z.array(z.string().email()).max(50).optional().describe("Emails to invite (they get an invitation email)"),
+    reminder_minutes: z.number().int().min(0).max(40320).nullable().optional().describe("Minutes before start; null = no reminder. Default 15 (all-day: 09:00 the day before)"),
+    timezone: tzArg,
+  };
+  const toInput = (a: Record<string, any>): ms.EventInput => ({
+    title: a.title,
+    start: a.start,
+    end: a.end,
+    durationMinutes: a.duration_minutes,
+    allDay: typeof a.start === "string" ? !a.start.includes("T") : undefined,
+    location: a.location,
+    notes: a.notes,
+    attendees: a.attendees,
+    reminderMinutes: a.reminder_minutes,
+    timezone: a.timezone,
+  });
+
+  server.registerTool(
+    "create_event",
+    {
+      title: "Create a calendar event",
+      description:
+        "Add an event (meeting, appointment, timed reminder) to the user's Microsoft 365 calendar, with a reminder that pops up on their phone and in Outlook.",
+      inputSchema: eventFields,
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    },
+    (a) => run(async () => ({ created: await ms.createEvent(me.id, toInput(a)) })),
+  );
+
+  server.registerTool(
+    "update_event",
+    {
+      title: "Change a calendar event",
+      description: "Move, rename or change an event (id from list_events). Give only what changes; with start, also give end or duration_minutes.",
+      inputSchema: {
+        event_id: z.string().min(10).max(400),
+        title: eventFields.title.optional(),
+        start: eventFields.start.optional(),
+        end: eventFields.end,
+        duration_minutes: eventFields.duration_minutes,
+        location: eventFields.location,
+        notes: eventFields.notes,
+        reminder_minutes: eventFields.reminder_minutes,
+        timezone: tzArg,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    (a) =>
+      run(async () => {
+        const { event_id, ...rest } = a;
+        return { updated: await ms.updateEvent(me.id, event_id, toInput(rest)) };
+      }),
+  );
+
+  server.registerTool(
+    "respond_to_event",
+    {
+      title: "Answer an invitation",
+      description: "Accept, tentatively accept or decline a meeting invitation (sends the answer to the organizer).",
+      inputSchema: {
+        event_id: z.string().min(10).max(400),
+        answer: z.enum(["accept", "tentative", "decline"]),
+        comment: z.string().max(500).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    },
+    (a) =>
+      run(async () => {
+        await ms.respond(me.id, a.event_id, a.answer, a.comment);
+        return { answered: a.answer };
+      }),
+  );
+
+  server.registerTool(
+    "delete_event",
+    {
+      title: "Delete a calendar event",
+      description: "Delete an event from the user's calendar. If the user organized it with attendees, they get a cancellation. Confirm with the user first.",
+      inputSchema: { event_id: z.string().min(10).max(400) },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    (a) =>
+      run(async () => {
+        await ms.deleteEvent(me.id, a.event_id);
+        return { deleted: a.event_id };
       }),
   );
 

@@ -7,8 +7,9 @@ One place to see every domain (Codeport, other projects, personal) and every tas
 - **Domain board** — Trello-style To do / In progress / Done, drag and drop on desktop.
 - **Sharing** — share a single task or a whole domain by email. People without an account see it as soon as they sign up with that email.
 - **Sign in** — email + password, or a one-time code by email (when SMTP is set).
+- **Calendar** — your Microsoft 365 (Outlook) calendar next to your task deadlines: a week view, new events with reminders, invitations you can accept or decline. Events live in Exchange, so their reminders pop up in Outlook and on your phone.
 - **Voice** — say a task (“Call the notary tomorrow, urgent, in Real estate”): due date, priority and domain are picked out of the phrase. English, Italian, Russian, Hebrew; uses the browser's own speech recognition.
-- **Claude connector** — add `<app address>/mcp` in Claude → Settings → Connectors → Add custom connector. Sign-in is OAuth 2.1 (dynamic client registration, PKCE, refresh-token rotation); users see and revoke connected apps in Account. Tools: list_domains, list_tasks, get_task, create_task, create_tasks, update_task, complete_task, add_to_task, share, create_domain, delete_task.
+- **Claude connector** — add `<app address>/mcp` in Claude → Settings → Connectors → Add custom connector. Sign-in is OAuth 2.1 (dynamic client registration, PKCE, refresh-token rotation); users see and revoke connected apps in Account. Tools: list_domains, list_tasks, get_task, create_task, create_tasks, update_task, complete_task, add_to_task, share, create_domain, delete_task, and for the calendar list_events, create_event, update_event, respond_to_event, delete_event.
 - Installable on phones (PWA), light and dark themes.
 
 ## Run locally
@@ -22,7 +23,7 @@ Data lives in PostgreSQL. Tables are created on start. On Google Cloud, Codeport
 
 ## Tests
 
-`npm run build && DATABASE_URL=… npm test` starts the server against that database and walks the main API (sign-up, domains, tasks, checklist, sign-in required, web app, connector auth). CI runs it on every pull request with Postgres 16, plus a front-end syntax check and a Docker build.
+`npm run build && DATABASE_URL=… npm test` starts the server against that database and walks the main API (sign-up, domains, tasks, checklist, sign-in required, web app, connector auth), then the calendar flow against a local stand-in for Microsoft sign-in and Graph (connect, forged state refused, time zones, all-day, new events, validation, invitations, disconnect). CI runs it on every pull request with Postgres 16, plus a front-end syntax check and a Docker build.
 
 `node scripts/e2e-mcp.mjs <cookie file of user A> <cookie file of user B>` runs the whole connector flow (OAuth and every tool) against a local server with test data.
 
@@ -36,6 +37,9 @@ Data lives in PostgreSQL. Tables are created on start. On Google Cloud, Codeport
 | `MAIL_FROM` | Sender, e.g. `"I'm busy" <tasks@example.com>`. |
 | `APP_URL` | Public address: links in share emails and the OAuth issuer for the Claude connector (falls back to the request's host). |
 | `APP_TIMEZONE` | Time zone for “today” in the Claude connector, default `Europe/Rome`. |
+| `MS_CLIENT_ID`, `MS_CLIENT_SECRET` | Turns on the Microsoft 365 calendar. An app registration in Microsoft Entra ID with the redirect URI `<APP_URL>/auth/microsoft/callback` and the delegated permissions `offline_access`, `User.Read`, `Calendars.ReadWrite`. |
+| `MS_TENANT` | `common` (default: work and personal Microsoft accounts) or one tenant id. |
+| `TOKEN_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts the stored Microsoft tokens. Required with the calendar. |
 
 ## Stack
 

@@ -461,3 +461,21 @@ button.stat:hover { transform: translateY(-1px); }
   .sub-item .icon-btn { opacity: 1; }
   #toast { bottom: calc(90px + env(safe-area-inset-bottom)); }
 }
+
+/* ---------- calendar ---------- */
+.cal-day h3 .add-ev { margin-left: auto; width: 28px; height: 28px; }
+.cal-day.is-today h3 { color: var(--accent); }
+.cal-free { padding: 10px 14px; color: var(--faint); font-size: 14px; }
+.trow.ev { align-items: center; }
+.ev-time { flex: 0 0 auto; min-width: 92px; font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 600; color: var(--accent); }
+.ev-when { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 10px; }
+.ev-notes { white-space: pre-wrap; }
+.ev-times { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ev-times input:disabled { opacity: .45; }
+.check-row { display: flex; align-items: center; gap: 8px; margin: 2px 0 12px; font-weight: 600; font-size: 14px; }
+.note.err { color: var(--danger); }
+.connect-card { max-width: 460px; margin: 40px auto; text-align: center; padding: 28px 22px; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); }
+.connect-card .big { font-size: 40px; }
+.connect-card h3 { margin: 8px 0 6px; }
+.connect-card .btn { margin-top: 12px; }
+@media (max-width: 720px) { .ev-time { min-width: 78px; } .tabbar button { font-size: 11px; } }
