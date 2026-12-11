@@ -384,6 +384,13 @@ app.get(
     res.json(await cal.listSources(uid(req)));
   }),
 );
+app.put(
+  "/api/calendar/default",
+  h(async (req, res) => {
+    await cal.setDefaults(uid(req), req.body || {});
+    res.json(await cal.listSources(uid(req)));
+  }),
+);
 app.post(
   "/api/calendar/sources",
   h(async (req, res) => {

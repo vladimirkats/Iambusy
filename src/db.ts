@@ -215,6 +215,10 @@ CREATE TABLE IF NOT EXISTS calendar_sources (
 );
 CREATE INDEX IF NOT EXISTS calendar_sources_user ON calendar_sources(user_id);
 
+-- Where new events go unless the person picks otherwise: 'imbusy' (in default_domain_id) or 'microsoft'.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS default_calendar TEXT NOT NULL DEFAULT 'imbusy';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS default_domain_id INTEGER REFERENCES domains(id) ON DELETE SET NULL;
+
 CREATE TABLE IF NOT EXISTS ms_auth_states (
   state_hash TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

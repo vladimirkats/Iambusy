@@ -451,7 +451,7 @@ async function loadCalendar(force = false) {
   c.loading = true;
   try {
     const r = await api("GET", `/api/calendar?from=${key}&to=${shiftYmd(key, 6)}&tz=${encodeURIComponent(TZ)}`);
-    if (S.cal.start === key) { c.events = r.events; c.sources = r.sources; c.errors = r.errors; }
+    if (S.cal.start === key) { c.events = r.events; c.sources = r.sources; c.errors = r.errors; c.defaultCalendar = r.defaultCalendar; c.defaultDomainId = r.defaultDomainId; }
     c.loaded = key; c.loadedAt = Date.now(); c.error = "";
   } catch (e) {
     c.error = e.message; c.loaded = key;
@@ -474,9 +474,9 @@ function sourceChips() {
   const chips = c.sources.map((s) => {
     const color = s.id === "imbusy" ? "var(--accent)" : s.color;
     const err = c.errors.find((x) => x.source === s.id)?.error || s.error;
-    return `<button class="src-chip ${s.visible ? "on" : ""}" ${s.id === "imbusy" ? "disabled" : `data-act="src-toggle" data-src="${esc(s.id)}"`} title="${esc(err || (s.visible ? "Shown — tap to hide" : "Hidden — tap to show"))}"><span class="dot" style="background:${esc(color)}"></span>${esc(s.name)}${err ? " ⚠️" : ""}</button>`;
+    return `<button class="src-chip ${s.visible ? "on" : ""}" ${s.id === "imbusy" ? "disabled" : `data-act="src-toggle" data-src="${esc(s.id)}"`} title="${esc(err || (s.isDefault ? "Default for new events" : s.visible ? "Shown — tap to hide" : "Hidden — tap to show"))}"><span class="dot" style="background:${esc(color)}"></span>${esc(s.name)}${s.isDefault ? ' <span class="star" aria-label="default">★</span>' : ""}${err ? " ⚠️" : ""}</button>`;
   }).join("");
-  return `<div class="src-row">${chips}<button class="src-chip add" data-act="src-add">${I.plusSm} Add calendar</button></div>`;
+  return `<div class="src-row">${chips}<button class="src-chip add" data-act="src-add">${I.gear.replace(/18/g, "14")} Calendars</button></div>`;
 }
 
 function viewCalendar() {
@@ -537,15 +537,15 @@ function eventFormModal({ date, edit } = {}) {
   const startH = d === today() ? Math.min(23, now.getHours() + 1) : 10;
   const st = e && !e.allDay ? hm(e.start) : `${pad(startH)}:00`;
   const en = e && !e.allDay ? hm(e.end) : `${pad(Math.min(23, startH + 1))}:${startH >= 23 ? "59" : "00"}`;
-  const target = e ? e.source : "imbusy";
-  const defDomain = e?.domainId || (S.domains.find((x) => x.name.toLowerCase() === "codeport") || S.domains[0])?.id;
+  const target = e ? e.source : S.cal.defaultCalendar === "microsoft" && msConnected() ? "microsoft" : "imbusy";
+  const defDomain = e?.domainId || S.cal.defaultDomainId || S.domains[0]?.id;
   const domainOpts = S.domains.map((x) => `<option value="${x.id}" ${x.id === defDomain ? "selected" : ""}>${esc(x.name)}${x.members.length || x.role === "member" ? " (shared)" : ""}</option>`).join("");
   const rem = e ? e.reminderMinutes : 15;
   showModal(`${sheetHead(e ? "Edit event" : "New event")}
     <form data-form="event-save" class="sheet-body">
       <label class="field"><span>Title</span><input class="input" name="title" required maxlength="250" placeholder="Meeting with…" value="${esc(e?.title || "")}" autofocus></label>
-      ${e ? "" : `<div class="ev-target"><label class="field"><span>Calendar</span><select class="select" name="target" data-act="event-target"><option value="imbusy">I'm busy</option>${msConnected() ? `<option value="microsoft">Outlook (${esc(S.cal.sources.find((s) => s.id === "microsoft").name)})</option>` : ""}</select></label>`}
-      ${target === "imbusy" ? `<label class="field ev-domain"><span>Domain — everyone in it sees the event</span><select class="select" name="domainId">${domainOpts}</select></label>` : ""}
+      ${e ? "" : `<div class="ev-target"><label class="field"><span>Calendar</span><select class="select" name="target" data-act="event-target"><option value="imbusy" ${target === "imbusy" ? "selected" : ""}>I'm busy</option>${msConnected() ? `<option value="microsoft" ${target === "microsoft" ? "selected" : ""}>Outlook (${esc(S.cal.sources.find((s) => s.id === "microsoft").name)})</option>` : ""}</select></label>`}
+      ${e && target !== "imbusy" ? "" : `<label class="field ev-domain" ${target === "imbusy" ? "" : "hidden"}><span>Domain — everyone in it sees the event</span><select class="select" name="domainId">${domainOpts}</select></label>`}
       ${e ? "" : "</div>"}
       <label class="field"><span>Date</span><input class="input" type="date" name="date" value="${d}" required></label>
       <label class="check-row"><input type="checkbox" name="allDay" data-act="event-allday" ${e?.allDay ? "checked" : ""}> All day</label>
@@ -553,7 +553,9 @@ function eventFormModal({ date, edit } = {}) {
       ${e?.allDay && e.end !== e.start ? `<label class="field"><span>Last day</span><input class="input" type="date" name="lastDate" value="${e.end}"></label>` : ""}
       <label class="field"><span>Reminder</span><select class="select" name="reminder">${REMINDERS.map(([v, l]) => `<option value="${v ?? ""}" ${v === rem ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       <label class="field"><span>Location</span><input class="input" name="location" maxlength="250" value="${esc(e?.location || "")}"></label>
-      ${e ? "" : `<label class="field ev-invite" hidden><span>Invite by email (comma-separated)</span><input class="input" name="attendees" placeholder="avia@codeport.diy"></label>`}
+      ${e ? "" : msConnected()
+        ? `<label class="field ev-invite"><span>Invite people (emails, comma-separated)</span><input class="input" name="attendees" type="text" inputmode="email" autocapitalize="off" autocorrect="off" data-act="event-invite" placeholder="avia@codeport.diy"><small class="hint">Invitations go out from Outlook (${esc(S.cal.sources.find((s) => s.id === "microsoft").name)}), so the event is created there.</small></label>`
+        : S.config.microsoft ? `<div class="note ev-invite">To invite people by email, <a href="#" data-act="ms-connect">connect Microsoft 365</a> — invitations are sent from your Outlook.</div>` : ""}
       <label class="field"><span>Notes</span><textarea class="input" name="notes" rows="3" maxlength="8000">${esc(e?.notes || "")}</textarea></label>
       <button class="btn primary block" type="submit">${e ? "Save" : "Add to calendar"}</button>
     </form>`, "narrow");
@@ -562,9 +564,22 @@ function eventFormModal({ date, edit } = {}) {
 function addCalendarModal() {
   S.modal = { kind: "cal-add" };
   const canMs = S.config.microsoft && !msConnected();
-  showModal(`${sheetHead("Add a calendar")}
+  const def = S.cal.defaultCalendar || "imbusy";
+  const domainOpts = S.domains.map((x) => `<option value="${x.id}" ${x.id === S.cal.defaultDomainId ? "selected" : ""}>${esc(x.name)}</option>`).join("");
+  const row = (s) => {
+    const color = s.id === "imbusy" ? "var(--accent)" : s.color;
+    const sub = s.kind === "imbusy" ? "Your own calendar, shared by domain" : s.kind === "microsoft" ? "Microsoft 365 / Outlook" : s.error || "Subscription · read-only";
+    const right = s.kind === "ics"
+      ? `<button class="btn sm" data-act="src-delete" data-src="${esc(s.id)}">Remove</button>`
+      : s.isDefault ? `<span class="chip default-chip">★ Default</span>` : `<button class="btn sm" data-act="cal-default" data-cal="${s.id}">Make default</button>`;
+    return `<div class="conn"><span class="dot" style="background:${esc(color)};width:12px;height:12px;border-radius:50%"></span><div class="who"><b>${esc(s.name)}</b><small>${esc(sub)}</small></div>${right}</div>`;
+  };
+  showModal(`${sheetHead("Calendars")}
     <div class="sheet-body">
-      ${canMs ? `<div class="block-title">Microsoft 365 / Outlook</div><div class="note">Your Outlook events and invitations, and you can add events to Outlook from here.</div><button class="btn block" data-act="ms-connect">Connect Microsoft 365</button>` : msConnected() ? `<div class="note">Microsoft 365 is connected (${esc(S.cal.sources.find((s) => s.id === "microsoft").name)}). Manage it in Account.</div>` : ""}
+      <div class="note">★ The default calendar is where new events go — here and when you ask Claude — unless you pick another one.</div>
+      ${S.cal.sources.map(row).join("")}
+      <label class="field" style="margin-top:12px"><span>Default domain for new I'm busy events</span><select class="select" name="defaultDomain" data-act="cal-default-domain">${domainOpts}</select></label>
+      ${canMs ? `<div class="block-title">Microsoft 365 / Outlook</div><div class="note">Your Outlook events and invitations, and you can add events to Outlook from here.</div><button class="btn block" data-act="ms-connect">Connect Microsoft 365</button>` : ""}
       <div class="block-title">Subscribe by link</div>
       <div class="note">Any calendar that gives an .ics or webcal:// address: Google Calendar (“Secret address in iCal format”), iCloud, Outlook.com, holidays, sports. Read-only, refreshed every 10 minutes.</div>
       <form data-form="src-add">
@@ -572,8 +587,8 @@ function addCalendarModal() {
         <label class="field"><span>Name (optional)</span><input class="input" name="name" maxlength="60" placeholder="Personal Google"></label>
         <button class="btn primary block" type="submit">Add calendar</button>
       </form>
-      ${S.cal.sources.filter((s) => s.kind === "ics").map((s) => `<div class="conn"><span class="dot" style="background:${esc(s.color)};width:12px;height:12px"></span><div class="who"><b>${esc(s.name)}</b><small>${esc(s.error || "Subscription")}</small></div><button class="btn sm" data-act="src-delete" data-src="${esc(s.id)}">Remove</button></div>`).join("")}
     </div>`, "narrow");
+  void def;
 }
 
 // ---------- modals ----------
@@ -858,11 +873,15 @@ document.addEventListener("click", async (e) => {
       case "cal-prev": S.cal.start = shiftYmd(S.cal.start, -7); render(); break;
       case "cal-next": S.cal.start = shiftYmd(S.cal.start, 7); render(); break;
       case "cal-today": S.cal.start = today(); render(); window.scrollTo(0, 0); break;
-      case "event-new": eventFormModal({ date: el.dataset.date }); break;
+      case "event-new": { if (!S.cal.sources?.length) await loadCalendar(true); eventFormModal({ date: el.dataset.date }); break; }
       case "event-edit": eventFormModal({ edit: m.id }); break;
       case "event-open": S.modal = { kind: "event", id: el.dataset.ev }; renderModal(); break;
       case "event-allday": { const on = el.checked; $modal.querySelectorAll(".ev-times input").forEach((i) => (i.disabled = on)); break; }
       case "src-add": addCalendarModal(); break;
+      case "cal-default": {
+        await api("PUT", "/api/calendar/default", { calendar: el.dataset.cal });
+        await loadCalendar(true); addCalendarModal(); toast("Default calendar changed"); break;
+      }
       case "src-toggle": {
         const src = S.cal.sources.find((s) => s.id === el.dataset.src);
         if (!src) break;
@@ -982,7 +1001,8 @@ document.addEventListener("submit", async (e) => {
       case "event-save": {
         const allDay = Boolean(f.allDay);
         const editing = S.cal.events.find((x) => x.id === S.modal?.id);
-        const target = editing ? editing.source : f.target || "imbusy";
+        const invitees = !editing && f.attendees ? f.attendees.split(/[,;\s]+/).filter(Boolean) : [];
+        const target = editing ? editing.source : invitees.length && msConnected() ? "microsoft" : f.target || "imbusy";
         const body = {
           title: f.title, timezone: TZ, allDay,
           start: allDay ? f.date : `${f.date}T${f.start}`,
@@ -995,8 +1015,7 @@ document.addEventListener("submit", async (e) => {
           if (editing) await api("PATCH", `/api/cal/events/${editing.id}`, body);
           else await api("POST", "/api/cal/events", body);
         } else {
-          const attendees = f.attendees ? f.attendees.split(/[,;\s]+/).filter(Boolean) : [];
-          if (attendees.length) { if (!confirm(`Send an invitation to ${attendees.join(", ")}?`)) break; body.attendees = attendees; }
+          if (invitees.length) { if (!confirm(`Send an invitation to ${invitees.join(", ")}?`)) break; body.attendees = invitees; }
           if (editing) await api("PATCH", `/api/events/${encodeURIComponent(editing.id)}`, body);
           else await api("POST", "/api/events", body);
         }
@@ -1034,12 +1053,23 @@ document.addEventListener("change", async (e) => {
   }
 });
 document.addEventListener("input", (e) => { if (e.target.classList.contains("title-input")) autoGrow(e.target); });
-document.addEventListener("change", (e) => {
+document.addEventListener("change", async (e) => {
+  if (e.target.name === "defaultDomain") {
+    try { await api("PUT", "/api/calendar/default", { domainId: Number(e.target.value) }); S.cal.defaultDomainId = Number(e.target.value); toast("Default domain saved"); } catch (err) { fail(err); }
+    return;
+  }
   if (e.target.name !== "target" || !e.target.closest("form[data-form=event-save]")) return;
   const outlook = e.target.value === "microsoft";
   const form = e.target.closest("form");
   form.querySelector(".ev-domain")?.toggleAttribute("hidden", outlook);
-  form.querySelector(".ev-invite")?.toggleAttribute("hidden", !outlook);
+});
+// Typing an invitee switches the event to Outlook, which sends the invitations.
+document.addEventListener("input", (e) => {
+  if (e.target.name !== "attendees" || !e.target.closest("form[data-form=event-save]")) return;
+  const sel = e.target.form.querySelector("select[name=target]");
+  if (!sel || !e.target.value.trim() || sel.value === "microsoft") return;
+  sel.value = "microsoft";
+  e.target.form.querySelector(".ev-domain")?.toggleAttribute("hidden", true);
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && S.modal) { document.activeElement?.blur(); closeModal(); }

@@ -329,16 +329,43 @@ function icsEvents(source: Row, data: Record<string, any>, from: string, to: str
   return out;
 }
 
-export async function listSources(userId: number) {
+/** Where new events go by default. Outlook only while it is connected; the domain only while the user can still see it. */
+export async function defaults(userId: number) {
+  const u = (await db.one("SELECT default_calendar, default_domain_id FROM users WHERE id = ?", userId))!;
   const msStatus = await ms.status(userId);
+  const calendar: "imbusy" | "microsoft" = u.default_calendar === "microsoft" && msStatus.connected ? "microsoft" : "imbusy";
+  let domainId: number | null = u.default_domain_id && (await domainRole(userId, u.default_domain_id)) ? u.default_domain_id : null;
+  if (!domainId) {
+    const ds = await listDomains(userId);
+    domainId = (ds.find((d) => d.role === "owner" && d.name === "Personal") || ds[0])?.id ?? null;
+  }
+  return { calendar, domainId, msStatus };
+}
+
+export async function setDefaults(userId: number, input: { calendar?: unknown; domainId?: unknown }) {
+  if (input.calendar !== undefined) {
+    if (input.calendar !== "imbusy" && input.calendar !== "microsoft") throw new AppError(400, "Only I'm busy or Outlook can be the default: subscribed calendars are read-only.");
+    if (input.calendar === "microsoft" && !(await ms.status(userId)).connected) throw new AppError(409, "Connect Microsoft 365 first.");
+    await db.run("UPDATE users SET default_calendar = ? WHERE id = ?", input.calendar, userId);
+  }
+  if (input.domainId !== undefined) {
+    const id = idOf(input.domainId);
+    if (!(await domainRole(userId, id))) throw new AppError(404, "Domain not found");
+    await db.run("UPDATE users SET default_domain_id = ? WHERE id = ?", id, userId);
+  }
+}
+
+export async function listSources(userId: number) {
+  const d = await defaults(userId);
+  const msStatus = d.msStatus;
   const rows = await db.all("SELECT id, kind, name, color, visible, last_error FROM calendar_sources WHERE user_id = ? ORDER BY id", userId);
   const msRow = rows.find((r) => r.kind === "microsoft");
-  const out = [{ id: "imbusy", kind: "imbusy", name: "I'm busy", color: "", visible: true, error: "" }];
+  const out = [{ id: "imbusy", kind: "imbusy", name: "I'm busy", color: "", visible: true, error: "", isDefault: d.calendar === "imbusy" }];
   if (msStatus.connected)
-    out.push({ id: "microsoft", kind: "microsoft", name: msStatus.email || "Microsoft 365", color: msRow?.color || "#0f6cbd", visible: msRow ? msRow.visible : true, error: msRow?.last_error || "" });
+    out.push({ id: "microsoft", kind: "microsoft", name: msStatus.email || "Microsoft 365", color: msRow?.color || "#0f6cbd", visible: msRow ? msRow.visible : true, error: msRow?.last_error || "", isDefault: d.calendar === "microsoft" });
   for (const r of rows.filter((x) => x.kind === "ics"))
-    out.push({ id: `ics-${r.id}`, kind: "ics", name: r.name, color: r.color, visible: r.visible, error: r.last_error });
-  return { sources: out, microsoft: msStatus };
+    out.push({ id: `ics-${r.id}`, kind: "ics", name: r.name, color: r.color, visible: r.visible, error: r.last_error, isDefault: false });
+  return { sources: out, microsoft: msStatus, defaultCalendar: d.calendar, defaultDomainId: d.domainId };
 }
 
 export async function addIcsSource(userId: number, input: { name?: unknown; url?: unknown; color?: unknown }) {
@@ -392,7 +419,7 @@ export async function listAll(userId: number, from: string, to: string, tzIn?: s
   if (Date.parse(to) - Date.parse(from) > 92 * 86400_000) throw new AppError(400, "Ask for at most 3 months at a time.");
   const tz = validTz(tzIn);
   const onlyVisible = opts.onlyVisible !== false;
-  const { sources } = await listSources(userId);
+  const { sources, defaultCalendar, defaultDomainId } = await listSources(userId);
   const visible = (id: string) => !onlyVisible || sources.find((s) => s.id === id)?.visible !== false;
   const errors: { source: string; error: string }[] = [];
   const parts: Promise<CalEvent[]>[] = [listNative(userId, from, to, tz)];
@@ -424,7 +451,7 @@ export async function listAll(userId: number, from: string, to: string, tzIn?: s
   }
   const events = (await Promise.all(parts)).flat();
   events.sort((a, b) => (a.allDay !== b.allDay ? (a.allDay ? -1 : 1) : a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
-  return { timezone: tz, from, to, sources, events, errors };
+  return { timezone: tz, from, to, sources, defaultCalendar, defaultDomainId, events, errors };
 }
 
 /** Domains a new event can go to (owned or shared). */
