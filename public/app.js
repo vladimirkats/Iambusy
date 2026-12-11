@@ -438,7 +438,6 @@ function viewDomain(id) {
 
 // ---------- calendar (I'm busy's own + Microsoft 365 + subscriptions) ----------
 const TZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Rome"; } catch { return "Europe/Rome"; } })();
-const weekStartOf = (s) => { const d = parseYmd(s); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return ymd(d); };
 const shiftYmd = (s, n) => { const d = parseYmd(s); d.setDate(d.getDate() + n); return ymd(d); };
 const hm = (local) => local.slice(11, 16);
 const REMINDERS = [[null, "No reminder"], [0, "At start"], [5, "5 min before"], [15, "15 min before"], [30, "30 min before"], [60, "1 hour before"], [120, "2 hours before"], [1440, "1 day before"]];
@@ -446,7 +445,7 @@ const msConnected = () => S.cal.sources.some((s) => s.id === "microsoft");
 
 async function loadCalendar(force = false) {
   const c = S.cal;
-  if (!c.start) c.start = weekStartOf(today());
+  if (!c.start) c.start = today();
   const key = c.start;
   if (c.loading || (!force && c.loaded === key)) return;
   c.loading = true;
@@ -482,7 +481,7 @@ function sourceChips() {
 
 function viewCalendar() {
   const c = S.cal;
-  if (!c.start) c.start = weekStartOf(today());
+  if (!c.start) c.start = today();
   void loadCalendar(c.loaded === c.start && Date.now() - (c.loadedAt || 0) > 120000);
   const end = shiftYmd(c.start, 6);
   const fmt = (s, o) => parseYmd(s).toLocaleDateString("en-GB", o);
@@ -851,7 +850,7 @@ document.addEventListener("click", async (e) => {
       case "ms-disconnect": await api("DELETE", "/api/microsoft"); S.cal = { ...S.cal, status: null, loaded: "" }; toast("Microsoft 365 disconnected"); await accountModal(); break;
       case "cal-prev": S.cal.start = shiftYmd(S.cal.start, -7); render(); break;
       case "cal-next": S.cal.start = shiftYmd(S.cal.start, 7); render(); break;
-      case "cal-today": S.cal.start = weekStartOf(today()); render(); break;
+      case "cal-today": S.cal.start = today(); render(); window.scrollTo(0, 0); break;
       case "event-new": eventFormModal({ date: el.dataset.date }); break;
       case "event-edit": eventFormModal({ edit: m.id }); break;
       case "event-open": S.modal = { kind: "event", id: el.dataset.ev }; renderModal(); break;
