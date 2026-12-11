@@ -8,7 +8,8 @@ import { emailEnabled, sendLoginCode } from "./mail.js";
 import { cookies, createUser, nameFromEmail, sessionUser, sha, startSession, verifyAccount } from "./session.js";
 import * as core from "./core.js";
 import { AppError, cleanEmail, validEmail, str, idOf, type Actor } from "./core.js";
-import { oauthRouter, connectedApps, revokeApp } from "./oauth.js";
+import { oauthRouter, connectedApps, revokeApp, baseUrl } from "./oauth.js";
+import * as ms from "./microsoft.js";
 import { mcpRouter } from "./mcp.js";
 
 const app = express();
@@ -96,7 +97,7 @@ app.get("/healthz", (_req, res) => {
 });
 
 app.get("/api/config", (_req, res) => {
-  res.json({ emailLogin: emailEnabled });
+  res.json({ emailLogin: emailEnabled, microsoft: ms.msEnabled });
 });
 
 // Sends a 6-digit code to an email and returns its hash. Throws AppError with a readable reason when it can't.
@@ -244,6 +245,34 @@ app.post(
   }),
 );
 
+// ---------- Microsoft 365 calendar connection (browser redirects, session cookie) ----------
+app.get("/auth/microsoft/start", async (req, res, next) => {
+  try {
+    const user = await sessionUser(req);
+    if (!user) return res.redirect("/");
+    if (limited(`ms:${user.id}`, 20, 3600_000)) return res.redirect("/?ms=error#/calendar");
+    res.redirect(await ms.authUrl(user.id, baseUrl(req)));
+  } catch (e) {
+    if (e instanceof AppError) return res.redirect("/?ms=off#/calendar");
+    next(e);
+  }
+});
+
+app.get("/auth/microsoft/callback", async (req, res) => {
+  const user = await sessionUser(req).catch(() => null);
+  if (!user) return res.redirect("/");
+  const code = typeof req.query.code === "string" ? req.query.code : "";
+  const state = typeof req.query.state === "string" ? req.query.state : "";
+  if (!code || !state) return res.redirect(`/?ms=${req.query.error === "access_denied" ? "denied" : "error"}#/calendar`);
+  try {
+    await ms.finishAuth(user.id, code, state, baseUrl(req));
+    res.redirect("/?ms=connected#/calendar");
+  } catch (e) {
+    console.error("microsoft connect failed", (e as Error).message);
+    res.redirect("/?ms=error#/calendar");
+  }
+});
+
 // ---------- signed-in endpoints ----------
 app.use("/api", auth);
 
@@ -294,6 +323,55 @@ app.delete(
   "/api/connections/:clientId",
   h(async (req, res) => {
     await revokeApp(uid(req), String(req.params.clientId));
+    res.json({ ok: true });
+  }),
+);
+
+// Microsoft 365 calendar.
+app.get(
+  "/api/microsoft",
+  h(async (req, res) => {
+    res.json(await ms.status(uid(req)));
+  }),
+);
+app.delete(
+  "/api/microsoft",
+  h(async (req, res) => {
+    await ms.disconnect(uid(req));
+    res.json({ ok: true });
+  }),
+);
+app.get(
+  "/api/calendar",
+  h(async (req, res) => {
+    const from = String(req.query.from || "");
+    const to = String(req.query.to || "");
+    res.json({ events: await ms.listEvents(uid(req), from, to, String(req.query.tz || "")) });
+  }),
+);
+app.post(
+  "/api/events",
+  h(async (req, res) => {
+    res.json(await ms.createEvent(uid(req), req.body || {}));
+  }),
+);
+app.patch(
+  "/api/events/:id",
+  h(async (req, res) => {
+    res.json(await ms.updateEvent(uid(req), req.params.id, req.body || {}));
+  }),
+);
+app.delete(
+  "/api/events/:id",
+  h(async (req, res) => {
+    await ms.deleteEvent(uid(req), req.params.id);
+    res.json({ ok: true });
+  }),
+);
+app.post(
+  "/api/events/:id/respond",
+  h(async (req, res) => {
+    await ms.respond(uid(req), req.params.id, req.body?.answer, req.body?.comment);
     res.json({ ok: true });
   }),
 );

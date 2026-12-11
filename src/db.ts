@@ -166,6 +166,23 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS oauth_tokens_user ON oauth_tokens(user_id, client_id);
+
+-- Microsoft 365 calendar connection per user (tokens encrypted with TOKEN_KEY) and pending sign-ins.
+CREATE TABLE IF NOT EXISTS ms_accounts (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  ms_email TEXT NOT NULL,
+  ms_name TEXT NOT NULL DEFAULT '',
+  refresh_token TEXT NOT NULL,
+  access_token TEXT,
+  access_expires BIGINT NOT NULL DEFAULT 0,
+  connected_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS ms_auth_states (
+  state_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  verifier TEXT NOT NULL,
+  expires_at BIGINT NOT NULL
+);
 `;
 
 /** Creates the tables if missing. Several instances may start at once, so it holds a lock. */
@@ -188,6 +205,7 @@ export async function cleanup() {
   await db.run("DELETE FROM oauth_codes WHERE expires_at < ?", now);
   await db.run("DELETE FROM oauth_tokens WHERE expires_at < ?", now);
   await db.run("DELETE FROM pending_signups WHERE expires_at < ?", now);
+  await db.run("DELETE FROM ms_auth_states WHERE expires_at < ?", now);
   // Apps that registered but were never connected.
   await db.run(
     `DELETE FROM oauth_clients c WHERE c.created_at < now() - interval '1 day'
