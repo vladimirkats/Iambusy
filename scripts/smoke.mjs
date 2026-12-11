@@ -1,20 +1,23 @@
 // Smoke test: starts the built server against DATABASE_URL and walks the main API.
 // Usage: npm run build && DATABASE_URL=postgresql://… node scripts/smoke.mjs
+// Other scripts import run() and pass a port and extra server settings as arguments.
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 
-const PORT = Number(process.env.SMOKE_PORT || 8099);
-const BASE = `http://127.0.0.1:${PORT}`;
-const extraEnv = JSON.parse(process.env.SMOKE_ENV || "{}");
-
-const server = spawn(process.execPath, ["dist/server.js"], {
-  env: { ...process.env, PORT: String(PORT), SMTP_USER: "", SMTP_PASS: "", ...extraEnv },
-  stdio: ["ignore", "inherit", "inherit"],
-});
+let BASE = "";
+let server = null;
 let exited = false;
-server.on("exit", (code) => { exited = true; if (code) console.error(`server exited with ${code}`); });
-const stop = () => { if (!exited) server.kill("SIGTERM"); };
+const stop = () => { if (server && !exited) server.kill("SIGTERM"); };
 process.on("exit", stop);
+
+function startServer(port, settings) {
+  BASE = `http://127.0.0.1:${port}`;
+  server = spawn(process.execPath, ["dist/server.js"], {
+    env: { ...process.env, PORT: String(port), SMTP_USER: "", SMTP_PASS: "", ...settings },
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  server.on("exit", (code) => { exited = true; if (code) console.error(`server exited with ${code}`); });
+}
 
 let cookie = "";
 async function call(method, path, body, { expect = 200, redirect = "follow" } = {}) {
@@ -40,7 +43,8 @@ async function waitUp() {
   throw new Error("server did not start");
 }
 
-export async function run(extra) {
+export async function run(extra, { port = 8099, settings = {} } = {}) {
+  startServer(port, settings);
   await waitUp();
   const email = `smoke${Date.now()}@example.com`;
   await call("POST", "/api/auth/register", { email, name: "Smoke Test", password: "smoke-pass-123" });
