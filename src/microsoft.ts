@@ -85,8 +85,11 @@ async function tokenRequest(params: Record<string, string>) {
   const data = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok) {
     console.error("microsoft token error", data.error, data.error_codes, (data.error_description || "").split("\n")[0]);
-    const e = new AppError(data.error === "invalid_grant" ? 401 : 502, "Microsoft refused the sign-in. Connect the calendar again.");
+    // Microsoft's code (e.g. AADSTS7000215 = wrong client secret) tells what to fix; it holds no secret.
+    const code = (/AADSTS\d+/.exec(String(data.error_description || "")) || [String(data.error || "")])[0].slice(0, 40);
+    const e = new AppError(data.error === "invalid_grant" ? 401 : 502, `Microsoft refused the sign-in (${code || res.status}). Connect the calendar again.`);
     (e as any).grant = data.error === "invalid_grant";
+    (e as any).code = code;
     throw e;
   }
   return data as { access_token: string; refresh_token?: string; expires_in: number };

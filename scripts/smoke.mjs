@@ -3,7 +3,10 @@
 // Other scripts import run() and pass a port and extra server settings as arguments.
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 
+// A throwaway password for the test account, new on every run.
+const TEST_PASSWORD = randomBytes(12).toString("base64url");
 let BASE = "";
 let server = null;
 let exited = false;
@@ -48,7 +51,7 @@ export async function run(extra, { port = 8099, settings = {} } = {}) {
   startServer(port, settings);
   await waitUp();
   const email = `smoke${Date.now()}@example.com`;
-  await call("POST", "/api/auth/register", { email, name: "Smoke Test", password: "smoke-pass-123" });
+  await call("POST", "/api/auth/register", { email, name: "Smoke Test", password: TEST_PASSWORD });
   const me = (await call("GET", "/api/me")).data;
   assert.equal(me.email, email);
   const domains = (await call("GET", "/api/domains")).data;
