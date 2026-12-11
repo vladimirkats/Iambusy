@@ -10,6 +10,7 @@ import * as core from "./core.js";
 import { AppError, cleanEmail, validEmail, str, idOf, type Actor } from "./core.js";
 import { oauthRouter, connectedApps, revokeApp, baseUrl } from "./oauth.js";
 import * as ms from "./microsoft.js";
+import * as cal from "./calendar.js";
 import { mcpRouter } from "./mcp.js";
 
 const app = express();
@@ -346,9 +347,57 @@ app.get(
   h(async (req, res) => {
     const from = String(req.query.from || "");
     const to = String(req.query.to || "");
-    res.json({ events: await ms.listEvents(uid(req), from, to, String(req.query.tz || "")) });
+    res.json(await cal.listAll(uid(req), from, to, String(req.query.tz || "")));
   }),
 );
+// I'm busy's own events.
+app.post(
+  "/api/cal/events",
+  h(async (req, res) => {
+    res.json(await cal.createNative(uid(req), req.body || {}));
+  }),
+);
+app.patch(
+  "/api/cal/events/:id",
+  h(async (req, res) => {
+    res.json(await cal.updateNative(uid(req), cal.parseNativeId(req.params.id), req.body || {}));
+  }),
+);
+app.delete(
+  "/api/cal/events/:id",
+  h(async (req, res) => {
+    await cal.deleteNative(uid(req), cal.parseNativeId(req.params.id));
+    res.json({ ok: true });
+  }),
+);
+// Calendars shown in the calendar view.
+app.get(
+  "/api/calendar/sources",
+  h(async (req, res) => {
+    res.json(await cal.listSources(uid(req)));
+  }),
+);
+app.post(
+  "/api/calendar/sources",
+  h(async (req, res) => {
+    res.json(await cal.addIcsSource(uid(req), req.body || {}));
+  }),
+);
+app.patch(
+  "/api/calendar/sources/:id",
+  h(async (req, res) => {
+    await cal.updateSource(uid(req), req.params.id, req.body || {});
+    res.json({ ok: true });
+  }),
+);
+app.delete(
+  "/api/calendar/sources/:id",
+  h(async (req, res) => {
+    await cal.deleteSource(uid(req), req.params.id);
+    res.json({ ok: true });
+  }),
+);
+// Microsoft 365 events (written straight to Outlook).
 app.post(
   "/api/events",
   h(async (req, res) => {

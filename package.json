@@ -17,6 +17,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "bcryptjs": "^3.0.2",
     "express": "^5.1.0",
+    "node-ical": "^0.27.7",
     "nodemailer": "^10.6.6",
     "pg": "^8.23.1",
     "zod": "^4.6.7"

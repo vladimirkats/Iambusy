@@ -7,9 +7,9 @@ One place to see every domain (Codeport, other projects, personal) and every tas
 - **Domain board** — Trello-style To do / In progress / Done, drag and drop on desktop.
 - **Sharing** — share a single task or a whole domain by email. People without an account see it as soon as they sign up with that email.
 - **Sign in** — email + password, or a one-time code by email (when SMTP is set).
-- **Calendar** — your Microsoft 365 (Outlook) calendar next to your task deadlines: a week view, new events with reminders, invitations you can accept or decline. Events live in Exchange, so their reminders pop up in Outlook and on your phone.
+- **Calendar** — I'm busy's own calendar: events belong to a domain and everyone in it sees them, like tasks. Next to them: your Microsoft 365 (Outlook) calendar, with invitations to accept or decline, and any calendar by link (.ics / webcal: Google, iCloud, holidays), each with its own colour and a show/hide switch. New events go to I'm busy or straight to Outlook.
 - **Voice** — say a task (“Call the notary tomorrow, urgent, in Real estate”): due date, priority and domain are picked out of the phrase. English, Italian, Russian, Hebrew; uses the browser's own speech recognition.
-- **Claude connector** — add `<app address>/mcp` in Claude → Settings → Connectors → Add custom connector. Sign-in is OAuth 2.1 (dynamic client registration, PKCE, refresh-token rotation); users see and revoke connected apps in Account. Tools: list_domains, list_tasks, get_task, create_task, create_tasks, update_task, complete_task, add_to_task, share, create_domain, delete_task, and for the calendar list_events, create_event, update_event, respond_to_event, delete_event.
+- **Claude connector** — add `<app address>/mcp` in Claude → Settings → Connectors → Add custom connector. Sign-in is OAuth 2.1 (dynamic client registration, PKCE, refresh-token rotation); users see and revoke connected apps in Account. Tools: list_domains, list_tasks, get_task, create_task, create_tasks, update_task, complete_task, add_to_task, share, create_domain, delete_task, and for the calendar list_events (every calendar merged), create_event (I'm busy by default, or Outlook), update_event, respond_to_event, delete_event.
 - Installable on phones (PWA), light and dark themes.
 
 ## Run locally
