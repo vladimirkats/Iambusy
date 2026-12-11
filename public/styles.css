@@ -479,3 +479,13 @@ button.stat:hover { transform: translateY(-1px); }
 .connect-card h3 { margin: 8px 0 6px; }
 .connect-card .btn { margin-top: 12px; }
 @media (max-width: 720px) { .ev-time { min-width: 78px; } .tabbar button { font-size: 11px; } }
+.trow.ev { box-shadow: inset 3px 0 0 var(--c, var(--accent)); }
+.trow.ev .ev-time { color: var(--c, var(--accent)); }
+.src-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
+.src-chip { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; }
+.src-chip .dot { width: 9px; height: 9px; border-radius: 50%; opacity: .35; }
+.src-chip.on { color: var(--text); }
+.src-chip.on .dot { opacity: 1; }
+.src-chip[disabled] { cursor: default; }
+.src-chip.add { border-style: dashed; color: var(--accent); }
+[hidden] { display: none !important; }

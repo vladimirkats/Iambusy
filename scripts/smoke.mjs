@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 let BASE = "";
 let server = null;
 let exited = false;
-const stop = () => { if (server && !exited) server.kill("SIGTERM"); };
+let stopped = false;
+const stop = () => { if (server && !exited && !stopped) { stopped = true; server.kill("SIGTERM"); } };
 process.on("exit", stop);
 
 function startServer(port, settings) {
@@ -69,7 +70,7 @@ export async function run(extra, { port = 8099, settings = {} } = {}) {
   assert.ok(String(html).includes("I'm busy"));
   // MCP endpoint asks for OAuth.
   await call("POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { expect: 401 });
-  if (extra) await extra({ call, BASE });
+  if (extra) await extra({ call, BASE, cookie: () => cookie, setCookie: (c) => { cookie = c; } });
   await call("DELETE", `/api/tasks/${taskId}`);
   console.log("smoke: ok");
 }

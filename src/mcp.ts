@@ -8,6 +8,7 @@ import * as core from "./core.js";
 import { AppError, type Actor, type TaskView } from "./core.js";
 import { bearerUser, baseUrl, resourceMetadataUrl } from "./oauth.js";
 import * as ms from "./microsoft.js";
+import * as cal from "./calendar.js";
 
 const PRIORITY = ["none", "low", "medium", "high"] as const;
 const DEFAULT_TZ = process.env.APP_TIMEZONE || "Europe/Rome";
@@ -31,9 +32,10 @@ const INSTRUCTIONS = `I'm busy is the user's task manager. Work is grouped into 
 - To attach content to an existing task (a summary, links, a draft), use add_to_task; it appends to the notes and can add checklist items.
 - Dates are YYYY-MM-DD in the user's time zone. Resolve words like "tomorrow" or "Friday" yourself before calling.
 - Ask the user before delete_task, and before sharing with someone they did not name.
-Calendar: the user's Microsoft 365 (Outlook) calendar, when connected. Events made here appear in Outlook and on their phone with reminders.
-- Use list_events for "what's on my calendar", meetings, availability. Combine with list_tasks (due dates) when asked about a day or a week.
+Calendar: I'm busy has its own calendar. Its events belong to a domain and everyone in that domain sees them. Next to them it shows the user's other calendars: Microsoft 365 (Outlook), when connected, and subscriptions by link (read-only).
+- Use list_events for "what's on my calendar", meetings, availability: it merges every calendar. Combine with list_tasks (due dates) when asked about a day or a week.
 - Use create_event for meetings, appointments and timed reminders ("remind me at 15:00 to call X" is an event with a reminder). Times are local, YYYY-MM-DDTHH:mm, in the user's time zone. A task with only a deadline stays a task.
+- create_event writes to I'm busy by default (pick the domain: "Codeport" makes it visible to the Codeport team). Use calendar "outlook" only when the user asks for Outlook or wants to invite people by email.
 - Ask before delete_event, and before inviting attendees the user did not name. Inviting attendees sends them an email invitation.`;
 
 function view(t: TaskView, base: string, today: string, full = false) {
@@ -388,11 +390,12 @@ function buildServer(me: Actor, req: Request) {
     {
       title: "Calendar events",
       description:
-        "Events in the user's Microsoft 365 calendar between two dates (inclusive). Default: today and the next 6 days. Times are local to the time zone.",
+        "Events between two dates (inclusive) from every calendar: I'm busy's own (by domain), Microsoft 365 and subscriptions. Default: today and the next 6 days. Times are local to the time zone.",
       inputSchema: {
         from: date.optional().describe("First day, YYYY-MM-DD. Default today"),
         to: date.optional().describe("Last day, YYYY-MM-DD. Default from + 6 days"),
         search: z.string().max(100).optional().describe("Only events whose title, location or notes contain this text"),
+        domain: domainRef.optional().describe("Only I'm busy events of this domain"),
         timezone: tzArg,
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
@@ -402,7 +405,12 @@ function buildServer(me: Actor, req: Request) {
         const tz = ms.validTz(a.timezone);
         const from = a.from || todayIn(tz);
         const to = a.to || addDays(from, 6);
-        let events = await ms.listEvents(me.id, from, to, tz);
+        const r = await cal.listAll(me.id, from, to, tz, { onlyVisible: false });
+        let events = r.events;
+        if (a.domain) {
+          const id = await core.resolveDomain(me.id, a.domain);
+          events = events.filter((e) => e.domainId === id);
+        }
         if (a.search) {
           const q = a.search.toLowerCase();
           events = events.filter((e) => (e.title + " " + e.location + " " + e.notes).toLowerCase().includes(q));
@@ -411,8 +419,15 @@ function buildServer(me: Actor, req: Request) {
           timezone: tz,
           from,
           to,
+          calendars: r.sources.map((s) => s.name),
+          ...(r.errors.length ? { unavailable: r.errors } : {}),
           count: events.length,
-          events: events.map(({ webLink, notes, ...e }) => ({ ...e, ...(notes ? { notes: notes.slice(0, 200) } : {}) })),
+          events: events.map(({ webLink, notes, color, editable, sourceName, ...e }) => ({
+            ...e,
+            calendar: sourceName,
+            ...(notes ? { notes: notes.slice(0, 200) } : {}),
+            ...(editable ? {} : { readOnly: true }),
+          })),
         };
       }),
   );
@@ -424,11 +439,10 @@ function buildServer(me: Actor, req: Request) {
     duration_minutes: z.number().int().min(1).max(20160).optional().describe("Used when end is missing. Default 60"),
     location: z.string().max(250).optional(),
     notes: z.string().max(8000).optional(),
-    attendees: z.array(z.string().email()).max(50).optional().describe("Emails to invite (they get an invitation email)"),
     reminder_minutes: z.number().int().min(0).max(40320).nullable().optional().describe("Minutes before start; null = no reminder. Default 15 (all-day: 09:00 the day before)"),
     timezone: tzArg,
   };
-  const toInput = (a: Record<string, any>): ms.EventInput => ({
+  const toInput = (a: Record<string, any>) => ({
     title: a.title,
     start: a.start,
     end: a.end,
@@ -446,20 +460,32 @@ function buildServer(me: Actor, req: Request) {
     {
       title: "Create a calendar event",
       description:
-        "Add an event (meeting, appointment, timed reminder) to the user's Microsoft 365 calendar, with a reminder that pops up on their phone and in Outlook.",
-      inputSchema: eventFields,
+        "Add an event (meeting, appointment, timed reminder). By default to I'm busy's calendar in a domain (everyone in the domain sees it); with calendar \"outlook\", to the user's Microsoft 365 calendar, where attendees get email invitations.",
+      inputSchema: {
+        ...eventFields,
+        calendar: z.enum(["im_busy", "outlook"]).optional().describe("Default im_busy"),
+        domain: domainRef.optional().describe("For im_busy: the domain the event belongs to"),
+        attendees: z.array(z.string().email()).max(50).optional().describe("Outlook only: emails to invite (they get an invitation email)"),
+      },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
-    (a) => run(async () => ({ created: await ms.createEvent(me.id, toInput(a)) })),
+    (a) =>
+      run(async () => {
+        if (a.calendar === "outlook") return { created: await ms.createEvent(me.id, toInput(a)) };
+        if (a.attendees?.length) throw new AppError(400, "Attendees get invitations only from Outlook: use calendar \"outlook\", or share the domain with them instead.");
+        const domainId = await core.resolveDomain(me.id, a.domain);
+        return { created: await cal.createNative(me.id, { ...toInput(a), domainId }) };
+      }),
   );
 
   server.registerTool(
     "update_event",
     {
       title: "Change a calendar event",
-      description: "Move, rename or change an event (id from list_events). Give only what changes; with start, also give end or duration_minutes.",
+      description:
+        "Move, rename or change an event (id from list_events; read-only subscription events can't change). Give only what changes; with start, also give end or duration_minutes.",
       inputSchema: {
-        event_id: z.string().min(10).max(400),
+        event_id: z.string().min(3).max(400),
         title: eventFields.title.optional(),
         start: eventFields.start.optional(),
         end: eventFields.end,
@@ -467,13 +493,18 @@ function buildServer(me: Actor, req: Request) {
         location: eventFields.location,
         notes: eventFields.notes,
         reminder_minutes: eventFields.reminder_minutes,
+        domain: domainRef.optional().describe("I'm busy events: move to this domain"),
         timezone: tzArg,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     (a) =>
       run(async () => {
-        const { event_id, ...rest } = a;
+        const { event_id, domain, ...rest } = a;
+        const nid = cal.parseNativeId(event_id);
+        if (nid)
+          return { updated: await cal.updateNative(me.id, nid, { ...toInput(rest), ...(domain ? { domainId: await core.resolveDomain(me.id, domain) } : {}) }) };
+        if (event_id.startsWith("ics-")) throw new AppError(400, "That event comes from a subscribed calendar and is read-only.");
         return { updated: await ms.updateEvent(me.id, event_id, toInput(rest)) };
       }),
   );
@@ -501,13 +532,16 @@ function buildServer(me: Actor, req: Request) {
     "delete_event",
     {
       title: "Delete a calendar event",
-      description: "Delete an event from the user's calendar. If the user organized it with attendees, they get a cancellation. Confirm with the user first.",
-      inputSchema: { event_id: z.string().min(10).max(400) },
+      description: "Delete an event (an I'm busy event disappears for everyone in its domain; an Outlook event the user organized sends attendees a cancellation). Confirm with the user first.",
+      inputSchema: { event_id: z.string().min(3).max(400) },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
     (a) =>
       run(async () => {
-        await ms.deleteEvent(me.id, a.event_id);
+        const nid = cal.parseNativeId(a.event_id);
+        if (nid) await cal.deleteNative(me.id, nid);
+        else if (a.event_id.startsWith("ics-")) throw new AppError(400, "That event comes from a subscribed calendar and is read-only.");
+        else await ms.deleteEvent(me.id, a.event_id);
         return { deleted: a.event_id };
       }),
   );

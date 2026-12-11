@@ -10,12 +10,23 @@ const events = [
   { id: "AAMkTESTEVENT1aaaa", subject: "Investor call", isAllDay: false, start: { dateTime: "2030-01-02T15:00:00.0000000", timeZone: "UTC" }, end: { dateTime: "2030-01-02T16:00:00.0000000", timeZone: "UTC" }, location: { displayName: "Teams" }, organizer: { emailAddress: { address: "partner@fund.example" } }, isOrganizer: false, responseStatus: { response: "notResponded" }, isReminderOn: true, reminderMinutesBeforeStart: 15, attendees: [] },
   { id: "AAMkTESTEVENT2bbbb", subject: "Offsite", isAllDay: true, start: { dateTime: "2030-01-03T00:00:00.0000000", timeZone: "UTC" }, end: { dateTime: "2030-01-05T00:00:00.0000000", timeZone: "UTC" }, isOrganizer: true, isReminderOn: false, attendees: [] },
 ];
+const ICS = [
+  "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//test//EN", "X-WR-CALNAME:Team holidays",
+  "BEGIN:VEVENT", "UID:standup@test", "DTSTAMP:20291201T000000Z", "DTSTART;TZID=Europe/Rome:20291230T093000", "DTEND;TZID=Europe/Rome:20291230T094500",
+  "RRULE:FREQ=WEEKLY;BYDAY=MO,WE", "SUMMARY:Standup", "END:VEVENT",
+  "BEGIN:VEVENT", "UID:nyd@test", "DTSTAMP:20291201T000000Z", "DTSTART;VALUE=DATE:20300101", "DTEND;VALUE=DATE:20300102", "SUMMARY:New Year's Day", "END:VEVENT",
+  "END:VCALENDAR", "",
+].join("\r\n");
 const mock = http.createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", () => {
     calls.push({ method: req.method, path: req.url.split("?")[0], body });
     const j = (code, o) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(o === undefined ? "" : JSON.stringify(o)); };
+    if (req.url === "/team.ics") {
+      res.writeHead(200, { "Content-Type": "text/calendar" });
+      return res.end(ICS);
+    }
     if (req.url.startsWith("/login/common/oauth2/v2.0/token")) return j(200, { access_token: "AT", refresh_token: "RT", expires_in: 3600 });
     if (req.url.startsWith("/graph/me?")) return j(200, { displayName: "Smoke Test", mail: "smoke@codeport.example" });
     if (req.url.startsWith("/graph/me/calendarView")) return j(200, { value: events });
@@ -37,14 +48,57 @@ const settings = {
   MS_LOGIN_BASE: `http://127.0.0.1:${MOCK}/login`,
   MS_GRAPH_BASE: `http://127.0.0.1:${MOCK}/graph`,
   APP_TIMEZONE: "Europe/Rome",
+  ICS_ALLOW_PRIVATE: "1",
 };
 const { run } = await import("./smoke.mjs");
 
-await run(async ({ call }) => {
+await run(async ({ call, cookie, setCookie }) => {
   assert.equal((await call("GET", "/api/config")).data.microsoft, true);
   assert.equal((await call("GET", "/api/microsoft")).data.connected, false);
-  // Not connected: the calendar answers 409 with a readable message.
-  await call("GET", "/api/calendar?from=2030-01-01&to=2030-01-07", undefined, { expect: 409 });
+  // I'm busy's own calendar works without Microsoft.
+  const domains = (await call("GET", "/api/domains")).data;
+  const team = domains.find((d) => d.name === "Codeport");
+  const ev = (await call("POST", "/api/cal/events", { domainId: team.id, title: "Board prep", start: "2030-01-03T09:00", durationMinutes: 30, timezone: "Europe/Rome" })).data;
+  assert.equal(ev.id.startsWith("ib-"), true);
+  assert.equal(ev.end, "2030-01-03T09:30");
+  assert.equal(ev.reminderMinutes, 15);
+  await call("POST", "/api/cal/events", { domainId: team.id, title: "Trip", start: "2030-01-05", end: "2030-01-06", allDay: true, timezone: "Europe/Rome" });
+  await call("POST", "/api/cal/events", { domainId: team.id, title: "Bad", start: "2030-01-03T09:00", end: "2030-01-03T08:00" }, { expect: 400 });
+  await call("POST", "/api/cal/events", { domainId: 999999, title: "Nope", start: "2030-01-03T09:00" }, { expect: 404 });
+  let merged = (await call("GET", "/api/calendar?from=2030-01-01&to=2030-01-07&tz=Europe/Rome")).data;
+  assert.deepEqual(merged.sources.map((x) => x.id), ["imbusy"]);
+  assert.equal(merged.events.length, 2);
+  assert.equal(merged.events[0].title, "Trip"); // all-day first
+  await call("PATCH", `/api/cal/events/${ev.id}`, { start: "2030-01-03T10:00", end: "2030-01-03T11:00", timezone: "Europe/Rome", reminderMinutes: null });
+  const moved = (await call("GET", "/api/calendar?from=2030-01-03&to=2030-01-03&tz=Europe/Rome")).data.events.find((x) => x.id === ev.id);
+  assert.equal(moved.start, "2030-01-03T10:00");
+  assert.equal(moved.reminderMinutes, null);
+  // A user outside the domain can't see, change or delete it.
+  const mine = cookie();
+  setCookie("");
+  await call("POST", "/api/auth/register", { email: `other${Date.now()}@example.com`, name: "Other", password: "other-pass-123" });
+  assert.equal((await call("GET", "/api/calendar?from=2030-01-01&to=2030-01-07")).data.events.length, 0);
+  await call("PATCH", `/api/cal/events/${ev.id}`, { title: "x" }, { expect: 404 });
+  await call("DELETE", `/api/cal/events/${ev.id}`, undefined, { expect: 404 });
+  setCookie(mine);
+
+  // Subscribe by link: name from the calendar, weekly recurrence expanded, all-day kept.
+  const sub = (await call("POST", "/api/calendar/sources", { url: `http://127.0.0.1:${MOCK}/team.ics` })).data;
+  assert.equal(sub.name, "Team holidays");
+  merged = (await call("GET", "/api/calendar?from=2029-12-30&to=2030-01-06&tz=Europe/Rome")).data;
+  const standups = merged.events.filter((x) => x.title === "Standup").map((x) => x.start);
+  assert.deepEqual(standups, ["2029-12-31T09:30", "2030-01-02T09:30"]); // Mondays and Wednesdays
+  const nyd = merged.events.find((x) => x.title === "New Year's Day");
+  assert.equal(nyd.allDay, true);
+  assert.equal(nyd.end, "2030-01-01");
+  assert.equal(nyd.editable, false);
+  // Hide it, then it drops out of the view.
+  await call("PATCH", `/api/calendar/sources/${sub.id}`, { visible: false });
+  merged = (await call("GET", "/api/calendar?from=2029-12-30&to=2030-01-06&tz=Europe/Rome")).data;
+  assert.equal(merged.events.some((x) => x.title === "Standup"), false);
+  await call("DELETE", `/api/calendar/sources/${sub.id}`);
+  // Links to private addresses are refused in production; here only the scheme check runs.
+  await call("POST", "/api/calendar/sources", { url: "ftp://example.com/x.ics" }, { expect: 400 });
 
   // Connect: start → Microsoft (stand-in) → callback with the same state.
   const start = (await call("GET", "/auth/microsoft/start", undefined, { expect: 302, redirect: "manual" })).res.headers.get("location");
@@ -63,12 +117,17 @@ await run(async ({ call }) => {
   const tokenCall = calls.find((c) => c.path.endsWith("/token"));
   assert.match(tokenCall.body, /code_verifier=/);
 
-  // List: UTC from Graph → local time in Rome; all-day end is the last day included.
-  const { events: list } = (await call("GET", "/api/calendar?from=2030-01-01&to=2030-01-07&tz=Europe/Rome")).data;
-  assert.equal(list[0].start, "2030-01-02T16:00");
-  assert.equal(list[0].response, "notResponded");
-  assert.equal(list[1].allDay, true);
-  assert.equal(list[1].end, "2030-01-04");
+  // Merged list: UTC from Graph → local time in Rome; all-day end is the last day included.
+  const all = (await call("GET", "/api/calendar?from=2030-01-01&to=2030-01-07&tz=Europe/Rome")).data;
+  assert.deepEqual(all.sources.map((x) => x.id), ["imbusy", "microsoft"]);
+  const inv = all.events.find((x) => x.title === "Investor call");
+  assert.equal(inv.start, "2030-01-02T16:00");
+  assert.equal(inv.response, "notResponded");
+  assert.equal(inv.source, "microsoft");
+  const off = all.events.find((x) => x.title === "Offsite");
+  assert.equal(off.allDay, true);
+  assert.equal(off.end, "2030-01-04");
+  assert.ok(all.events.some((x) => x.title === "Board prep"));
 
   // Create a timed event with a duration, an invitee and a reminder.
   await call("POST", "/api/events", { title: "Call with Avi", start: "2030-01-06T10:00", durationMinutes: 45, timezone: "Europe/Rome", reminderMinutes: 30, attendees: ["avia@codeport.example"] });

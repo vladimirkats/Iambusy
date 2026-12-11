@@ -36,6 +36,9 @@ function seal(plain: string) {
   const enc = Buffer.concat([c.update(plain, "utf8"), c.final()]);
   return [iv, c.getAuthTag(), enc].map((b) => b.toString("base64url")).join(".");
 }
+export const canSeal = () => Boolean(KEY && KEY.length === 32);
+export const sealSecret = (plain: string) => seal(plain);
+export const openSecret = (sealed: string) => open(sealed);
 function open(sealed: string) {
   const [iv, tag, enc] = sealed.split(".").map((p) => Buffer.from(p, "base64url"));
   const d = createDecipheriv("aes-256-gcm", KEY!, iv);

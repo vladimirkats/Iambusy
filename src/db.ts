@@ -177,6 +177,44 @@ CREATE TABLE IF NOT EXISTS ms_accounts (
   access_expires BIGINT NOT NULL DEFAULT 0,
   connected_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- I'm busy's own calendar: events belong to a domain and are seen by everyone in it.
+CREATE TABLE IF NOT EXISTS events (
+  id SERIAL PRIMARY KEY,
+  domain_id INTEGER NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+  creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '',
+  all_day BOOLEAN NOT NULL DEFAULT false,
+  start_at TIMESTAMPTZ,
+  end_at TIMESTAMPTZ,
+  start_date TEXT,
+  end_date TEXT,
+  tz TEXT NOT NULL DEFAULT 'Europe/Rome',
+  reminder_minutes INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK ((all_day AND start_date IS NOT NULL AND end_date IS NOT NULL) OR (NOT all_day AND start_at IS NOT NULL AND end_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS events_domain_start ON events(domain_id, start_at);
+
+-- Other calendars shown next to I'm busy's own: a Microsoft 365 row only keeps display settings;
+-- 'ics' rows are subscriptions by link (the link is kept encrypted when TOKEN_KEY is set).
+CREATE TABLE IF NOT EXISTS calendar_sources (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('microsoft','ics')),
+  name TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT '#0e9fb8',
+  visible BOOLEAN NOT NULL DEFAULT true,
+  url TEXT NOT NULL DEFAULT '',
+  url_sealed TEXT,
+  last_error TEXT NOT NULL DEFAULT '',
+  fetched_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS calendar_sources_user ON calendar_sources(user_id);
+
 CREATE TABLE IF NOT EXISTS ms_auth_states (
   state_hash TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
