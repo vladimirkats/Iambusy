@@ -76,7 +76,7 @@ await run(async ({ call, cookie, setCookie }) => {
   // A user outside the domain can't see, change or delete it.
   const mine = cookie();
   setCookie("");
-  await call("POST", "/api/auth/register", { email: `other${Date.now()}@example.com`, name: "Other", password: "other-pass-123" });
+  await call("POST", "/api/auth/register", { email: `other${Date.now()}@example.com`, name: "Other", password: randomBytes(12).toString("base64url") });
   assert.equal((await call("GET", "/api/calendar?from=2030-01-01&to=2030-01-07")).data.events.length, 0);
   await call("PATCH", `/api/cal/events/${ev.id}`, { title: "x" }, { expect: 404 });
   await call("DELETE", `/api/cal/events/${ev.id}`, undefined, { expect: 404 });
@@ -109,6 +109,8 @@ await run(async ({ call, cookie, setCookie }) => {
   // A forged state is refused.
   const bad = (await call("GET", "/auth/microsoft/callback?code=x&state=forged", undefined, { expect: 302, redirect: "manual" })).res.headers.get("location");
   assert.match(bad, /ms=error/);
+  const denied = (await call("GET", "/auth/microsoft/callback?error=invalid_client&error_description=AADSTS7000215%3A+Invalid+client+secret", undefined, { expect: 302, redirect: "manual" })).res.headers.get("location");
+  assert.match(denied, /ms=error&code=AADSTS7000215/);
   const ok = (await call("GET", `/auth/microsoft/callback?code=abc&state=${state}`, undefined, { expect: 302, redirect: "manual" })).res.headers.get("location");
   assert.match(ok, /ms=connected/);
   const status = (await call("GET", "/api/microsoft")).data;

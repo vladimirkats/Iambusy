@@ -18,7 +18,9 @@ const PORT = Number(process.env.PORT || 8080);
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 
 app.disable("x-powered-by");
-app.set("trust proxy", true);
+// Cloud Run puts one proxy (Google's front end) in front of the app: trust only its X-Forwarded-For entry,
+// so a client can't pick its own IP for the sign-in rate limits.
+app.set("trust proxy", 1);
 
 // ---------- security headers ----------
 app.use((_req, res, next) => {
@@ -264,13 +266,18 @@ app.get("/auth/microsoft/callback", async (req, res) => {
   if (!user) return res.redirect("/");
   const code = typeof req.query.code === "string" ? req.query.code : "";
   const state = typeof req.query.state === "string" ? req.query.state : "";
-  if (!code || !state) return res.redirect(`/?ms=${req.query.error === "access_denied" ? "denied" : "error"}#/calendar`);
+  if (!code || !state) {
+    // Microsoft sends its own error back (e.g. AADSTS50011 for a redirect address it doesn't know).
+    const why = (/AADSTS\d+/.exec(String(req.query.error_description || "")) || [String(req.query.error || "")])[0].replace(/[^A-Za-z0-9_]/g, "").slice(0, 40);
+    return res.redirect(`/?ms=${req.query.error === "access_denied" ? "denied" : "error"}${why ? `&code=${why}` : ""}#/calendar`);
+  }
   try {
     await ms.finishAuth(user.id, code, state, baseUrl(req));
     res.redirect("/?ms=connected#/calendar");
   } catch (e) {
     console.error("microsoft connect failed", (e as Error).message);
-    res.redirect("/?ms=error#/calendar");
+    const code = String((e as any).code || "").replace(/[^A-Za-z0-9_]/g, "");
+    res.redirect(`/?ms=error${code ? `&code=${code}` : ""}#/calendar`);
   }
 });
 

@@ -40,11 +40,11 @@ async function api(method, url, body) {
 }
 
 let toastTimer;
-function toast(msg, isErr = false) {
+function toast(msg, isErr = false, ms = 2600) {
   $toast.textContent = msg;
   $toast.className = "show" + (isErr ? " err" : "");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => ($toast.className = ""), 2600);
+  toastTimer = setTimeout(() => ($toast.className = ""), ms);
 }
 const fail = (e) => toast(e.message || "Something went wrong", true);
 
@@ -1107,8 +1107,10 @@ async function boot() {
   const msq = new URLSearchParams(location.search).get("ms");
   if (msq) {
     history.replaceState(null, "", "/" + location.hash);
-    const msg = { connected: "Calendar connected ✅", denied: "Microsoft sign-in was cancelled", off: "The calendar isn't set up on this server", error: "Couldn't connect the calendar. Try again." }[msq];
-    if (msg) setTimeout(() => toast(msg, msq !== "connected"), 300);
+    const code = (new URLSearchParams(location.search).get("code") || "").replace(/[^A-Za-z0-9_]/g, "");
+    const hints = { AADSTS7000215: "the app's client secret is wrong (use the secret's Value, not its ID)", AADSTS7000222: "the app's client secret has expired", AADSTS50011: "Microsoft doesn't know this app's return address", AADSTS700016: "the app id is wrong", AADSTS65001: "permission to the calendar wasn't granted" };
+    const msg = { connected: "Calendar connected ✅", denied: "Microsoft sign-in was cancelled", off: "The calendar isn't set up on this server", error: `Couldn't connect the calendar${code ? ` (${code}${hints[code] ? `: ${hints[code]}` : ""})` : ""}. Try again.` }[msq];
+    if (msg) setTimeout(() => toast(msg, msq !== "connected", code ? 9000 : 2600), 300);
   }
   await load();
   render();
