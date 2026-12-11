@@ -553,7 +553,9 @@ function eventFormModal({ date, edit } = {}) {
       ${e?.allDay && e.end !== e.start ? `<label class="field"><span>Last day</span><input class="input" type="date" name="lastDate" value="${e.end}"></label>` : ""}
       <label class="field"><span>Reminder</span><select class="select" name="reminder">${REMINDERS.map(([v, l]) => `<option value="${v ?? ""}" ${v === rem ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       <label class="field"><span>Location</span><input class="input" name="location" maxlength="250" value="${esc(e?.location || "")}"></label>
-      ${e ? "" : `<label class="field ev-invite" ${target === "microsoft" ? "" : "hidden"}><span>Invite by email (comma-separated)</span><input class="input" name="attendees" placeholder="avia@codeport.diy"></label>`}
+      ${e ? "" : msConnected()
+        ? `<label class="field ev-invite"><span>Invite people (emails, comma-separated)</span><input class="input" name="attendees" type="text" inputmode="email" autocapitalize="off" autocorrect="off" data-act="event-invite" placeholder="avia@codeport.diy"><small class="hint">Invitations go out from Outlook (${esc(S.cal.sources.find((s) => s.id === "microsoft").name)}), so the event is created there.</small></label>`
+        : S.config.microsoft ? `<div class="note ev-invite">To invite people by email, <a href="#" data-act="ms-connect">connect Microsoft 365</a> — invitations are sent from your Outlook.</div>` : ""}
       <label class="field"><span>Notes</span><textarea class="input" name="notes" rows="3" maxlength="8000">${esc(e?.notes || "")}</textarea></label>
       <button class="btn primary block" type="submit">${e ? "Save" : "Add to calendar"}</button>
     </form>`, "narrow");
@@ -871,7 +873,7 @@ document.addEventListener("click", async (e) => {
       case "cal-prev": S.cal.start = shiftYmd(S.cal.start, -7); render(); break;
       case "cal-next": S.cal.start = shiftYmd(S.cal.start, 7); render(); break;
       case "cal-today": S.cal.start = today(); render(); window.scrollTo(0, 0); break;
-      case "event-new": eventFormModal({ date: el.dataset.date }); break;
+      case "event-new": { if (!S.cal.sources?.length) await loadCalendar(true); eventFormModal({ date: el.dataset.date }); break; }
       case "event-edit": eventFormModal({ edit: m.id }); break;
       case "event-open": S.modal = { kind: "event", id: el.dataset.ev }; renderModal(); break;
       case "event-allday": { const on = el.checked; $modal.querySelectorAll(".ev-times input").forEach((i) => (i.disabled = on)); break; }
@@ -999,7 +1001,8 @@ document.addEventListener("submit", async (e) => {
       case "event-save": {
         const allDay = Boolean(f.allDay);
         const editing = S.cal.events.find((x) => x.id === S.modal?.id);
-        const target = editing ? editing.source : f.target || "imbusy";
+        const invitees = !editing && f.attendees ? f.attendees.split(/[,;\s]+/).filter(Boolean) : [];
+        const target = editing ? editing.source : invitees.length && msConnected() ? "microsoft" : f.target || "imbusy";
         const body = {
           title: f.title, timezone: TZ, allDay,
           start: allDay ? f.date : `${f.date}T${f.start}`,
@@ -1012,8 +1015,7 @@ document.addEventListener("submit", async (e) => {
           if (editing) await api("PATCH", `/api/cal/events/${editing.id}`, body);
           else await api("POST", "/api/cal/events", body);
         } else {
-          const attendees = f.attendees ? f.attendees.split(/[,;\s]+/).filter(Boolean) : [];
-          if (attendees.length) { if (!confirm(`Send an invitation to ${attendees.join(", ")}?`)) break; body.attendees = attendees; }
+          if (invitees.length) { if (!confirm(`Send an invitation to ${invitees.join(", ")}?`)) break; body.attendees = invitees; }
           if (editing) await api("PATCH", `/api/events/${encodeURIComponent(editing.id)}`, body);
           else await api("POST", "/api/events", body);
         }
@@ -1060,7 +1062,14 @@ document.addEventListener("change", async (e) => {
   const outlook = e.target.value === "microsoft";
   const form = e.target.closest("form");
   form.querySelector(".ev-domain")?.toggleAttribute("hidden", outlook);
-  form.querySelector(".ev-invite")?.toggleAttribute("hidden", !outlook);
+});
+// Typing an invitee switches the event to Outlook, which sends the invitations.
+document.addEventListener("input", (e) => {
+  if (e.target.name !== "attendees" || !e.target.closest("form[data-form=event-save]")) return;
+  const sel = e.target.form.querySelector("select[name=target]");
+  if (!sel || !e.target.value.trim() || sel.value === "microsoft") return;
+  sel.value = "microsoft";
+  e.target.form.querySelector(".ev-domain")?.toggleAttribute("hidden", true);
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && S.modal) { document.activeElement?.blur(); closeModal(); }
