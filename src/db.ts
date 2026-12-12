@@ -107,6 +107,24 @@ CREATE TABLE IF NOT EXISTS task_members (
   PRIMARY KEY (task_id, user_id)
 );
 
+-- Files and links attached to tasks. Uploaded files keep their bytes in attachment_blobs.
+CREATE TABLE IF NOT EXISTS attachments (
+  id SERIAL PRIMARY KEY,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('upload', 'gdrive', 'onedrive', 'dropbox', 'link')),
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL DEFAULT '',
+  size BIGINT,
+  url TEXT,
+  added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS attachments_task ON attachments(task_id);
+CREATE TABLE IF NOT EXISTS attachment_blobs (
+  attachment_id INTEGER PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
+  data BYTEA NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS subtasks (
   id SERIAL PRIMARY KEY,
   task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

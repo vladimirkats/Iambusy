@@ -11,6 +11,7 @@ import { AppError, cleanEmail, validEmail, str, idOf, type Actor } from "./core.
 import { oauthRouter, connectedApps, revokeApp, baseUrl } from "./oauth.js";
 import * as ms from "./microsoft.js";
 import * as mirror from "./mirror.js";
+import * as files from "./files.js";
 import * as cal from "./calendar.js";
 import { mcpRouter } from "./mcp.js";
 
@@ -46,7 +47,10 @@ app.use(express.json({ limit: "100kb" }));
 // and the session cookie is SameSite=Lax, so this blocks cross-site request forgery.
 app.use("/api", (req, res, next) => {
   const hasBody = Boolean(req.headers["transfer-encoding"]) || Number(req.headers["content-length"] || 0) > 0;
-  if (req.method !== "GET" && req.method !== "HEAD" && hasBody && !req.is("application/json")) {
+  // File uploads send raw bytes instead; they must carry the X-File-Name header, which a cross-site
+  // form can't set and a cross-site script can't send without a CORS preflight that we never allow.
+  const upload = req.method === "POST" && /^\/tasks\/\d+\/attachments$/.test(req.path) && Boolean(req.get("x-file-name"));
+  if (req.method !== "GET" && req.method !== "HEAD" && hasBody && !upload && !req.is("application/json")) {
     return res.status(415).json({ error: "Expected JSON" });
   }
   next();
@@ -603,6 +607,45 @@ app.delete(
     const id = idOf(req.params.id);
     if (!(await core.taskAccess(uid(req), id))) return res.status(404).json({ error: "Not found" });
     await db.run("DELETE FROM pending_shares WHERE task_id = ? AND email = ?", id, cleanEmail(req.body?.email));
+    res.json({ ok: true });
+  }),
+);
+
+// Attachments. The file body is sent as is (application/octet-stream); its name and type come in headers.
+app.post(
+  "/api/tasks/:id/attachments",
+  express.raw({ type: () => true, limit: files.MAX_UPLOAD + 1024 }),
+  h(async (req, res) => {
+    const name = decodeURIComponent(String(req.get("x-file-name") || ""));
+    const id = await files.addUpload(uid(req), idOf(req.params.id), name, req.get("x-file-type"), req.body as Buffer);
+    res.json({ id, task: await core.getTask(uid(req), idOf(req.params.id)) });
+  }),
+);
+app.post(
+  "/api/tasks/:id/links",
+  h(async (req, res) => {
+    const id = await files.addLink(uid(req), idOf(req.params.id), req.body?.url, req.body?.name);
+    res.json({ id, task: await core.getTask(uid(req), idOf(req.params.id)) });
+  }),
+);
+app.get(
+  "/api/attachments/:id",
+  h(async (req, res) => {
+    const f = await files.download(uid(req), idOf(req.params.id));
+    const inline = files.INLINE.has(f.mime) && req.query.download === undefined;
+    res.setHeader("Content-Type", f.mime);
+    res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(f.name)}`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    // A file is never run as a page of this site.
+    res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.send(f.data);
+  }),
+);
+app.delete(
+  "/api/attachments/:id",
+  h(async (req, res) => {
+    await files.remove(uid(req), idOf(req.params.id));
     res.json({ ok: true });
   }),
 );

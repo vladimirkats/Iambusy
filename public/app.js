@@ -81,6 +81,7 @@ const avatar = (u, cls = "") => `<span class="avatar ${cls}" style="--c:${colorF
 const pendingAvatar = (email, cls = "") => `<span class="avatar pending ${cls}" title="${esc(email)} (invited)">${esc(email[0].toUpperCase())}</span>`;
 
 const I = {
+  clip: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>',
   home: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>',
   today: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 16 2 2 4-4"/></svg>',
   people: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
@@ -651,6 +652,13 @@ function taskModal(id) {
       <div class="block-title">Checklist ${t.subtasks.length ? `<span class="muted">${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length}</span>` : ""}</div>
       ${t.subtasks.map((s) => `<div class="sub-item ${s.done ? "done" : ""}"><button class="check ${s.done ? "on" : ""}" data-act="sub-toggle" data-sub="${s.id}" data-done="${s.done ? 1 : 0}">${I.check}</button><input value="${esc(s.title)}" data-sub-title="${s.id}" maxlength="300"><button class="icon-btn" data-act="sub-del" data-sub="${s.id}" title="Delete">${I.x}</button></div>`).join("")}
       <form class="share-row" data-form="sub-add"><input class="input" name="title" placeholder="Add an item" autocomplete="off"><button class="btn" type="submit">Add</button></form>
+      <div class="block-title">${I.clip} Attachments ${t.attachments.length ? `<span class="muted">${t.attachments.length}</span>` : ""}</div>
+      ${t.attachments.map(attachmentRow).join("")}
+      <div class="attach-actions">
+        <label class="btn sm">${I.plusSm || "+"} File<input type="file" multiple hidden data-act="attach-files"></label>
+        <button class="btn sm" data-act="attach-link-open">Link</button>
+      </div>
+      <form class="attach-link-form" data-form="attach-link" hidden><input class="input" name="url" type="url" inputmode="url" placeholder="https:// — Google Drive, OneDrive, Dropbox or any link" required autocomplete="off"><div class="share-row"><input class="input" name="name" placeholder="Name (optional)" maxlength="200" autocomplete="off"><button class="btn" type="submit">Attach</button></div></form>
       <div class="block-title">${I.people.replace(/20/g, "15")} People</div>
       ${domainPeople.length && !t.sharedWithMe ? `<div class="note" style="margin-bottom:8px">Everyone in <b>${esc(t.domainName)}</b> already sees this task.</div>` : ""}
       ${people}${pending}
@@ -660,6 +668,41 @@ function taskModal(id) {
       ${t.sharedWithMe && t.creator.id !== S.me.id ? `<button class="btn sm" data-act="task-leave">Remove from my list</button>` : `<button class="btn sm danger" data-act="task-delete">${I.trash} Delete</button>`}
     </div>`);
   autoGrow($modal.querySelector(".title-input"));
+}
+
+const KIND_LABEL = { upload: "", gdrive: "Google Drive", onedrive: "OneDrive", dropbox: "Dropbox", link: "Link" };
+function fmtSize(n) {
+  if (n == null) return "";
+  return n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+}
+function fileGlyph(a) {
+  if (a.kind === "gdrive") return '<span class="att-ico" style="--c:#1a73e8">G</span>';
+  if (a.kind === "onedrive") return '<span class="att-ico" style="--c:#0364b8">O</span>';
+  if (a.kind === "dropbox") return '<span class="att-ico" style="--c:#0061fe">D</span>';
+  if (a.kind === "link") return '<span class="att-ico" style="--c:var(--muted)">↗</span>';
+  const ext = (a.name.split(".").pop() || "").slice(0, 4).toUpperCase();
+  return `<span class="att-ico" style="--c:var(--accent)">${esc(ext || "FILE")}</span>`;
+}
+function attachmentRow(a) {
+  const meta = [KIND_LABEL[a.kind], a.kind === "upload" ? fmtSize(a.size) : ""].filter(Boolean).join(" · ");
+  return `<div class="att-row">${fileGlyph(a)}<a class="att-name" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a><small class="muted">${esc(meta)}</small><button class="icon-btn" data-act="attach-del" data-att="${a.id}" title="Remove">${I.x}</button></div>`;
+}
+
+async function uploadFiles(taskId, list) {
+  const files = [...list];
+  for (const f of files) {
+    if (f.size > 15 * 1048576) { toast(`${f.name} is larger than 15 MB`, true); continue; }
+    toast(`Uploading ${f.name}…`);
+    const res = await fetch(`/api/tasks/${taskId}/attachments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(f.name), "X-File-Type": f.type || "application/octet-stream" },
+      body: f,
+      credentials: "same-origin",
+    });
+    if (!res.ok) { let m = `Couldn't upload ${f.name}`; try { m = (await res.json()).error || m; } catch {} toast(m, true); continue; }
+  }
+  await refresh({ modal: true });
+  if (files.length) toast(files.length === 1 ? "Attached" : `${files.length} files attached`);
 }
 
 function newTaskModal(defaults = {}) {
@@ -970,6 +1013,12 @@ document.addEventListener("click", async (e) => {
       case "form-due": $modal.querySelector("input[name=dueDate]").value = el.dataset.due; break;
       case "sub-toggle": await api("PATCH", `/api/subtasks/${el.dataset.sub}`, { done: el.dataset.done !== "1" }); await refresh({ modal: true }); break;
       case "sub-del": await api("DELETE", `/api/subtasks/${el.dataset.sub}`); await refresh({ modal: true }); break;
+      case "attach-link-open": { const fm = $modal.querySelector("form[data-form=attach-link]"); fm.hidden = !fm.hidden; if (!fm.hidden) fm.querySelector("input").focus(); break; }
+      case "attach-del": {
+        const a = taskById(m.id)?.attachments.find((x) => x.id === Number(el.dataset.att));
+        if (a && !confirm(`Remove “${a.name}” from this task?${a.kind === "upload" ? " The file will be deleted." : ""}`)) break;
+        await api("DELETE", `/api/attachments/${el.dataset.att}`); await refresh({ modal: true }); break;
+      }
       case "task-unshare": {
         const uid = Number(el.dataset.user);
         await api("DELETE", `/api/tasks/${m.id}/members/${uid}`);
@@ -1031,6 +1080,7 @@ document.addEventListener("submit", async (e) => {
       }
       case "domain-share": await share(`/api/domains/${S.modal.id}/members`, f.email.trim()); await refresh({ modal: true }); break;
       case "task-share": await share(`/api/tasks/${S.modal.id}/members`, f.email.trim()); await refresh({ modal: true }); break;
+      case "attach-link": await api("POST", `/api/tasks/${S.modal.id}/links`, { url: f.url.trim(), ...(f.name?.trim() ? { name: f.name.trim() } : {}) }); await refresh({ modal: true }); toast("Link attached"); break;
       case "sub-add": if (f.title.trim()) { await api("POST", `/api/tasks/${S.modal.id}/subtasks`, { title: f.title }); await refresh({ modal: true }); $modal.querySelector("form[data-form=sub-add] input")?.focus(); } break;
       case "event-save": {
         const allDay = Boolean(f.allDay);
@@ -1074,6 +1124,11 @@ document.addEventListener("submit", async (e) => {
 
 // Inline edits in the task sheet save on change.
 document.addEventListener("change", async (e) => {
+  if (e.target.dataset?.act === "attach-files" && S.modal?.id) {
+    const list = e.target.files;
+    try { await uploadFiles(S.modal.id, list); } catch (err) { fail(err); }
+    return;
+  }
   const el = e.target;
   const m = S.modal;
   if (m?.kind === "task" && el.dataset.field) {

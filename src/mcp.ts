@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import * as core from "./core.js";
+import * as files from "./files.js";
 import { AppError, type Actor, type TaskView } from "./core.js";
 import { bearerUser, baseUrl, resourceMetadataUrl } from "./oauth.js";
 import * as ms from "./microsoft.js";
@@ -57,6 +58,17 @@ function view(t: TaskView, base: string, today: string, full = false) {
         : { checklist: `${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length} done` }
       : {}),
     ...(t.notes ? { notes: full || t.notes.length <= 160 ? t.notes : t.notes.slice(0, 160) + "…" } : {}),
+    ...(t.attachments.length
+      ? full
+        ? {
+            attachments: t.attachments.map((a) => ({
+              name: a.name,
+              type: a.kind === "upload" ? `file${a.mime ? ` (${a.mime})` : ""}` : a.kind === "gdrive" ? "Google Drive" : a.kind === "onedrive" ? "OneDrive" : a.kind === "dropbox" ? "Dropbox" : "link",
+              url: a.url.startsWith("/") ? base + a.url : a.url,
+            })),
+          }
+        : { attachments: t.attachments.length }
+      : {}),
     ...(full ? { createdBy: t.creator.name, completedAt: t.completedAt, link: `${base}/#/d/${t.domainId}` } : {}),
   };
 }
@@ -208,7 +220,7 @@ function buildServer(me: Actor, req: Request) {
     "get_task",
     {
       title: "Open a task",
-      description: "Everything about one task: notes in full, checklist with item ids, people, link.",
+      description: "Everything about one task: notes in full, checklist with item ids, attachments (files and links), people, link.",
       inputSchema: { task_id: z.number().int().positive() },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -303,13 +315,18 @@ function buildServer(me: Actor, req: Request) {
     {
       title: "Add to a task",
       description:
-        "Attach content to a task: append text to its notes (summaries, links, drafts from the conversation), add checklist items, and tick or untick checklist items by id.",
+        "Attach content to a task: append text to its notes (summaries, drafts from the conversation), attach links to files or pages (Google Drive, OneDrive, Dropbox or any https address), add checklist items, and tick or untick checklist items by id.",
       inputSchema: {
         task_id: z.number().int().positive(),
         note: z.string().min(1).max(5000).optional().describe("Text to append to the notes"),
         checklist: z.array(z.string().min(1).max(300)).max(30).optional().describe("New checklist items"),
         check: z.array(z.number().int().positive()).max(50).optional().describe("Checklist item ids to tick"),
         uncheck: z.array(z.number().int().positive()).max(50).optional().describe("Checklist item ids to untick"),
+        links: z
+          .array(z.object({ url: z.string().url().max(2000), name: z.string().min(1).max(200).optional() }))
+          .max(20)
+          .optional()
+          .describe("https links to attach, e.g. a Google Drive or OneDrive file; name defaults to the end of the address"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
@@ -320,6 +337,7 @@ function buildServer(me: Actor, req: Request) {
         for (const item of a.checklist || []) await core.addSubtask(me.id, a.task_id, item);
         for (const id of a.check || []) await core.updateSubtask(me.id, id, { done: true });
         for (const id of a.uncheck || []) await core.updateSubtask(me.id, id, { done: false });
+        for (const l of a.links || []) await files.addLink(me.id, a.task_id, l.url, l.name);
         return { task: await get(a.task_id) };
       }),
   );

@@ -1,6 +1,7 @@
 // Business logic shared by the web app's REST API and the Claude connector (MCP).
 // Every function takes the acting user's id and applies the same access rules.
 import { db, type Db, type Row } from "./db.js";
+import { forTasks as attachmentsFor } from "./files.js";
 import { sendShareNotice } from "./mail.js";
 
 export class AppError extends Error {
@@ -152,6 +153,7 @@ export async function listTasks(userId: number, opts: { ids?: number[] } = {}) {
         db.all("SELECT id, task_id, title, done FROM subtasks WHERE task_id = ANY(?::int[]) ORDER BY position, id", ids),
       ])
     : [[], [], []];
+  const files = await attachmentsFor(ids);
   return rows.map((t) => ({
     id: t.id as number,
     domainId: t.domain_id as number,
@@ -171,6 +173,7 @@ export async function listTasks(userId: number, opts: { ids?: number[] } = {}) {
     members: members.filter((m) => m.task_id === t.id).map(userBrief),
     pending: pending.filter((p) => p.task_id === t.id).map((p) => p.email as string),
     subtasks: subs.filter((s) => s.task_id === t.id).map((s) => ({ id: s.id as number, title: s.title as string, done: Boolean(s.done) })),
+    attachments: files.get(t.id) || [],
   }));
 }
 
