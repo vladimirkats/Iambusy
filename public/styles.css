@@ -500,3 +500,11 @@ button.stat:hover { transform: translateY(-1px); }
 .legal-links { text-align: center; font-size: 12px; color: var(--muted, #6b7280); margin-top: 14px; }
 .legal-links a { color: inherit; }
 .danger-text { color: #c0392b; }
+.att-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line, rgba(0,0,0,.06)); }
+.att-row .att-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; font-weight: 500; text-decoration: none; }
+.att-row .att-name:hover { text-decoration: underline; }
+.att-row small { white-space: nowrap; }
+.att-ico { flex: none; width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; font-size: 10px; font-weight: 800; color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
+.attach-actions { display: flex; gap: 8px; margin: 8px 0; }
+.attach-actions label.btn { cursor: pointer; }
+.attach-link-form { display: grid; gap: 8px; margin-bottom: 8px; }
