@@ -120,6 +120,7 @@ CREATE TABLE IF NOT EXISTS attachments (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS attachments_task ON attachments(task_id);
+ALTER TABLE attachments ADD COLUMN IF NOT EXISTS external_id TEXT;
 CREATE TABLE IF NOT EXISTS attachment_blobs (
   attachment_id INTEGER PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
   data BYTEA NOT NULL
@@ -259,6 +260,11 @@ CREATE TABLE IF NOT EXISTS ms_auth_states (
   verifier TEXT NOT NULL,
   expires_at BIGINT NOT NULL
 );
+-- What a Microsoft connection was granted (OneDrive files are an opt-in on top of the calendar),
+-- and where to return after connecting.
+ALTER TABLE ms_auth_states ADD COLUMN IF NOT EXISTS scopes TEXT NOT NULL DEFAULT '';
+ALTER TABLE ms_auth_states ADD COLUMN IF NOT EXISTS back TEXT NOT NULL DEFAULT '';
+ALTER TABLE ms_accounts ADD COLUMN IF NOT EXISTS scopes TEXT NOT NULL DEFAULT 'offline_access User.Read Calendars.ReadWrite';
 `;
 
 /** Creates the tables if missing. Several instances may start at once, so it holds a lock. */

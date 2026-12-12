@@ -32,6 +32,23 @@ const mock = http.createServer((req, res) => {
     if (req.url.startsWith("/login/common/oauth2/v2.0/token")) return j(200, { access_token: "AT", refresh_token: "RT", expires_in: 3600 });
     if (req.url.startsWith("/graph/me?")) return j(200, { displayName: "Smoke Test", mail: "smoke@codeport.example" });
     if (req.url.startsWith("/graph/me/calendarView")) return j(200, { value: events });
+    // OneDrive / SharePoint
+    const fileItem = (id, name, extra = {}) => ({ id, name, webUrl: `https://contoso-my.sharepoint.com/personal/x/${encodeURIComponent(name)}`, parentReference: { driveId: "DRV1" }, ...extra });
+    const drivePath = req.url.split("?")[0];
+    if (drivePath === "/graph/me/drive/root/children")
+      return j(200, { value: [fileItem("F1", "Contracts", { folder: { childCount: 1 } }), fileItem("X1", "Budget.xlsx", { size: 2048, file: { mimeType: "application/vnd.ms-excel" } })] });
+    if (drivePath === "/graph/drives/DRV1/items/F1/children")
+      return j(200, { value: [fileItem("X2", "Lease.pdf", { size: 4096, file: { mimeType: "application/pdf" } })] });
+    if (/^\/graph\/drives\/DRV1\/items\/(X1|X2|F1)$/.test(drivePath)) {
+      const id = drivePath.split("/").pop();
+      return j(200, id === "X1" ? fileItem("X1", "Budget.xlsx", { size: 2048, file: { mimeType: "application/vnd.ms-excel" } }) : id === "F1" ? fileItem("F1", "Contracts", { folder: { childCount: 1 } }) : fileItem("X2", "Lease.pdf", { size: 4096, file: { mimeType: "application/pdf" } }));
+    }
+    if (drivePath.startsWith("/graph/drives/DRV1/items/")) return j(404, { error: { code: "itemNotFound" } });
+    if (drivePath === "/graph/me/drive/sharedWithMe")
+      return j(200, { value: [{ id: "LOCAL1", name: "Plan.docx", remoteItem: { id: "R9", parentReference: { driveId: "DRV2" }, webUrl: "https://contoso.sharepoint.com/Plan.docx", file: { mimeType: "application/msword" }, size: 10 } }] });
+    if (drivePath.startsWith("/graph/me/drive/root/search(")) return j(200, { value: [fileItem("X1", "Budget.xlsx", { file: {} })] });
+    if (drivePath === "/graph/me/followedSites") return j(200, { value: [{ id: "site,1,2", displayName: "Team site" }] });
+    if (drivePath === "/graph/sites/site%2C1%2C2/drives" || drivePath === "/graph/sites/site,1,2/drives") return j(200, { value: [{ id: "DRV3", name: "Documents" }] });
     const path = req.url.split("?")[0];
     if (req.method === "GET" && path === "/graph/me/calendars")
       return j(200, { value: [{ id: "DEFAULT", name: "Calendar" }, ...(outlook.cal ? [{ id: outlook.cal, name: "I'm busy" }] : [])] });
@@ -236,6 +253,41 @@ await run(async ({ call, cookie, setCookie }) => {
   mir = (await call("PUT", "/api/microsoft/mirror", { enabled: true })).data;
   assert.equal(mir.copies, 1);
   assert.equal(copies()[0].subject, "Keep me 2");
+
+  // OneDrive: off until the files permission is granted; asking for it adds the file scopes and comes back to the task's domain.
+  assert.equal((await call("GET", "/api/microsoft")).data.files, false);
+  await call("GET", "/api/onedrive", undefined, { expect: 409 });
+  const fstart = new URL((await call("GET", "/auth/microsoft/start?files=1&back=%23%2Fd%2F" + team.id, undefined, { expect: 302, redirect: "manual" })).res.headers.get("location"));
+  assert.match(fstart.searchParams.get("scope"), /Calendars\.ReadWrite .*Files\.ReadWrite\.All Sites\.Read\.All/);
+  const back = (await call("GET", `/auth/microsoft/callback?code=c&state=${fstart.searchParams.get("state")}`, undefined, { expect: 302, redirect: "manual" })).res.headers.get("location");
+  assert.equal(back, `/?ms=files#/d/${team.id}`);
+  // Somewhere outside the app is never a return address.
+  const evil = new URL((await call("GET", "/auth/microsoft/start?files=1&back=https%3A%2F%2Fevil.example", undefined, { expect: 302, redirect: "manual" })).res.headers.get("location"));
+  assert.equal((await call("GET", `/auth/microsoft/callback?code=c&state=${evil.searchParams.get("state")}`, undefined, { expect: 302, redirect: "manual" })).res.headers.get("location"), "/?ms=files#/calendar");
+  assert.equal((await call("GET", "/api/microsoft")).data.files, true);
+  // Token refreshes keep asking for the files permission.
+  const lastToken = [...calls].reverse().find((c) => c.path.endsWith("/token"));
+  assert.match(decodeURIComponent(lastToken.body.replace(/\+/g, " ")), /Files\.ReadWrite\.All/);
+  let od = (await call("GET", "/api/onedrive")).data.items;
+  assert.deepEqual(od.map((x) => [x.name, x.folder]), [["Contracts", true], ["Budget.xlsx", false]]);
+  od = (await call("GET", "/api/onedrive?drive=DRV1&item=F1")).data.items;
+  assert.equal(od[0].name, "Lease.pdf");
+  const shared = (await call("GET", "/api/onedrive?view=shared")).data.items[0];
+  assert.deepEqual([shared.id, shared.driveId, shared.name], ["R9", "DRV2", "Plan.docx"]);
+  assert.equal((await call("GET", "/api/onedrive?search=budget")).data.items[0].name, "Budget.xlsx");
+  assert.equal((await call("GET", "/api/onedrive?view=sites")).data.sites[0].name, "Team site");
+  assert.equal((await call("GET", "/api/onedrive?view=sites&site=site,1,2")).data.libraries[0].id, "DRV3");
+  await call("GET", "/api/onedrive?drive=DRV1&item=../../me", undefined, { expect: 404 });
+  assert.ok(!calls.some((c) => c.path.includes("..")), "a bad id is dropped, never sent to Microsoft");
+  // Attach: the link and details come from OneDrive, not from the browser.
+  const otask = (await call("POST", "/api/tasks", { title: "Lease", domainId: team.id })).data;
+  const att = (await call("POST", `/api/tasks/${otask.id}/onedrive`, { drive: "DRV1", item: "X2" })).data.task.attachments[0];
+  assert.deepEqual([att.kind, att.name, att.mime, att.size], ["onedrive", "Lease.pdf", "application/pdf", 4096]);
+  assert.match(att.url, /^https:\/\/contoso-my\.sharepoint\.com\//);
+  const folderAtt = (await call("POST", `/api/tasks/${otask.id}/onedrive`, { drive: "DRV1", item: "F1" })).data.task.attachments[1];
+  assert.deepEqual([folderAtt.mime, folderAtt.size], ["folder", null]);
+  await call("POST", `/api/tasks/${otask.id}/onedrive`, { drive: "DRV1", item: "NOPE" }, { expect: 404 });
+  await call("POST", `/api/tasks/${otask.id}/onedrive`, { drive: "../x", item: "X2" }, { expect: 400 });
 
   // Disconnect: the default falls back to I'm busy, and the "I'm busy" calendar leaves Outlook.
   await call("DELETE", "/api/microsoft");

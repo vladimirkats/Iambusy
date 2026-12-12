@@ -141,6 +141,35 @@ export async function addLink(userId: number, taskId: number, urlIn: unknown, na
   return row!.id as number;
 }
 
+/** A file from a connected cloud drive, picked in I'm busy: its link, name and details. */
+export async function attachExternal(
+  userId: number,
+  taskId: number,
+  f: { kind: "gdrive" | "onedrive"; name: string; url: string; mime: string; size: number | null; externalId: string },
+) {
+  await canSee(userId, taskId);
+  let url: URL;
+  try {
+    url = new URL(f.url);
+  } catch {
+    throw new AppError(502, "The file has no link.");
+  }
+  if (url.protocol !== "https:") throw new AppError(502, "The file has no https link.");
+  await roomFor(taskId);
+  const row = await db.one(
+    "INSERT INTO attachments (task_id, kind, name, mime, size, url, external_id, added_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    taskId,
+    f.kind,
+    cleanName(f.name),
+    f.mime.slice(0, 200),
+    f.size,
+    url.href,
+    f.externalId.slice(0, 600),
+    userId,
+  );
+  return row!.id as number;
+}
+
 async function mustAttachment(userId: number, id: number) {
   const a = await db.one("SELECT * FROM attachments WHERE id = ?", id);
   if (!a) throw new AppError(404, "Attachment not found");
