@@ -64,6 +64,12 @@ await run(async ({ call, cookie, setCookie }) => {
   assert.equal(ev.reminderMinutes, 15);
   await call("POST", "/api/cal/events", { domainId: team.id, title: "Trip", start: "2030-01-05", end: "2030-01-06", allDay: true, timezone: "Europe/Rome" });
   await call("POST", "/api/cal/events", { domainId: team.id, title: "Bad", start: "2030-01-03T09:00", end: "2030-01-03T08:00" }, { expect: 400 });
+  // Invitations: bad addresses are refused; without email set up the app says it can't send them.
+  assert.deepEqual(ev.attendees, []);
+  assert.equal((await call("GET", "/api/config")).data.invites, false);
+  await call("POST", "/api/cal/events", { domainId: team.id, title: "Guests", start: "2030-01-03T11:00", attendees: ["nope"] }, { expect: 400 });
+  await call("POST", "/api/cal/events", { domainId: team.id, title: "Guests", start: "2030-01-03T11:00", attendees: ["guest@example.com"] }, { expect: 409 });
+  await call("PATCH", `/api/cal/events/${ev.id}`, { attendees: ["guest@example.com"] }, { expect: 409 });
   await call("POST", "/api/cal/events", { domainId: 999999, title: "Nope", start: "2030-01-03T09:00" }, { expect: 404 });
   let merged = (await call("GET", "/api/calendar?from=2030-01-01&to=2030-01-07&tz=Europe/Rome")).data;
   assert.deepEqual(merged.sources.map((x) => x.id), ["imbusy"]);

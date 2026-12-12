@@ -32,7 +32,7 @@ Data lives in PostgreSQL. Tables are created on start. On Google Cloud, Codeport
 | Variable | What it does |
 |---|---|
 | `DATABASE_URL` | PostgreSQL connection string (required). |
-| `SMTP_USER`, `SMTP_PASS` | Turns on email sign-in codes and share emails. Gmail: your address and a Google App password. |
+| `SMTP_USER`, `SMTP_PASS` | Turns on email sign-in codes, share emails and event invitations. Gmail: your address and a Google App password. |
 | `SMTP_HOST`, `SMTP_PORT` | Defaults to `smtp.gmail.com:465`. |
 | `MAIL_FROM` | Sender, e.g. `"I'm busy" <tasks@example.com>`. |
 | `APP_URL` | Public address: links in share emails and the OAuth issuer for the Claude connector (falls back to the request's host). |

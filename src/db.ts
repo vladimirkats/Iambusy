@@ -197,6 +197,9 @@ CREATE TABLE IF NOT EXISTS events (
   CHECK ((all_day AND start_date IS NOT NULL AND end_date IS NOT NULL) OR (NOT all_day AND start_at IS NOT NULL AND end_at IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS events_domain_start ON events(domain_id, start_at);
+-- People invited by email to an I'm busy event, and the iCalendar SEQUENCE for updates.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS attendees TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS sequence INTEGER NOT NULL DEFAULT 0;
 
 -- Other calendars shown next to I'm busy's own: a Microsoft 365 row only keeps display settings;
 -- 'ics' rows are subscriptions by link (the link is kept encrypted when TOKEN_KEY is set).

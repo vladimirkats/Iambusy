@@ -100,7 +100,7 @@ app.get("/healthz", (_req, res) => {
 });
 
 app.get("/api/config", (_req, res) => {
-  res.json({ emailLogin: emailEnabled, microsoft: ms.msEnabled });
+  res.json({ emailLogin: emailEnabled, microsoft: ms.msEnabled, invites: emailEnabled });
 });
 
 // Sends a 6-digit code to an email and returns its hash. Throws AppError with a readable reason when it can't.
@@ -373,8 +373,8 @@ app.patch(
 app.delete(
   "/api/cal/events/:id",
   h(async (req, res) => {
-    await cal.deleteNative(uid(req), cal.parseNativeId(req.params.id));
-    res.json({ ok: true });
+    const invites = await cal.deleteNative(uid(req), cal.parseNativeId(req.params.id));
+    res.json({ ok: true, invites });
   }),
 );
 // Calendars shown in the calendar view.
