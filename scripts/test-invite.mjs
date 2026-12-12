@@ -49,6 +49,15 @@ assert.match(raw, /^From: "?Vladimir Kats via I'm busy"? <timambizzy@example\.co
 assert.match(raw, /^Reply-To: "?Vladimir Kats"? <vladik@codeport\.diy>/m);
 assert.match(raw, /^Subject: =\?UTF-8\?Q\?Invitation=3A_Sync=2C_plan=3B_review/m);
 assert.match(raw, /text\/calendar; charset=utf-8; method=REQUEST/i);
+// Every email carries the logo inline.
+assert.match(raw, /src=3D"cid:logo@iambusy"|src="cid:logo@iambusy"/);
+assert.match(raw, /^Content-ID: <logo@iambusy>/m);
+const mail = await import("../dist/mail.js");
+await mail.sendLoginCode("someone@example.com", "123456");
+const codeRaw = got.at(-1).raw;
+assert.match(codeRaw, /123456/);
+assert.match(codeRaw, /^Content-ID: <logo@iambusy>/m);
+assert.match(codeRaw, /cid:logo@iambusy/);
 
 // A failure is reported, not thrown.
 smtp.close();

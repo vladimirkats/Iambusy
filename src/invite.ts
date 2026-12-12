@@ -2,7 +2,7 @@
 // as "<person> via I'm busy", with the person as organizer and Reply-To, and carry the event
 // as an iCalendar invitation, so Gmail, Outlook and Apple Mail show Accept / Decline and the
 // answers go back to the person who sent it.
-import { emailEnabled, sendRaw } from "./mail.js";
+import { emailEnabled, sendRaw, emailHeader } from "./mail.js";
 
 export interface InviteEvent {
   id: number;
@@ -145,6 +145,7 @@ export async function sendInvites(
     ...(e.notes ? ["", e.notes] : []),
   ];
   const html = `<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:480px;color:#1c1c28">
+${emailHeader()}
 <p>${esc(method === "CANCEL" ? `${organizer.name} cancelled this event.` : `${organizer.name} invites you.`)}</p>
 <div style="font-size:18px;font-weight:700;${method === "CANCEL" ? "text-decoration:line-through;" : ""}">${esc(e.title)}</div>
 <div style="margin:6px 0">${esc(when(e))}</div>
