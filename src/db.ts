@@ -200,6 +200,19 @@ CREATE INDEX IF NOT EXISTS events_domain_start ON events(domain_id, start_at);
 -- People invited by email to an I'm busy event, and the iCalendar SEQUENCE for updates.
 ALTER TABLE events ADD COLUMN IF NOT EXISTS attendees TEXT[] NOT NULL DEFAULT '{}';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS sequence INTEGER NOT NULL DEFAULT 0;
+-- Copies of I'm busy events in each person's Outlook (calendar "I'm busy"). No foreign key to events:
+-- the row has to outlive a deleted event so its copies can be removed.
+ALTER TABLE ms_accounts ADD COLUMN IF NOT EXISTS mirror BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE ms_accounts ADD COLUMN IF NOT EXISTS mirror_calendar_id TEXT;
+ALTER TABLE ms_accounts ADD COLUMN IF NOT EXISTS mirror_synced_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE ms_accounts ADD COLUMN IF NOT EXISTS mirror_error TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS event_mirrors (
+  event_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ms_event_id TEXT NOT NULL,
+  fp TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (event_id, user_id)
+);
 
 -- Other calendars shown next to I'm busy's own: a Microsoft 365 row only keeps display settings;
 -- 'ics' rows are subscriptions by link (the link is kept encrypted when TOKEN_KEY is set).

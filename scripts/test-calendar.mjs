@@ -17,6 +17,8 @@ const ICS = [
   "BEGIN:VEVENT", "UID:nyd@test", "DTSTAMP:20291201T000000Z", "DTSTART;VALUE=DATE:20300101", "DTEND;VALUE=DATE:20300102", "SUMMARY:New Year's Day", "END:VEVENT",
   "END:VCALENDAR", "",
 ].join("\r\n");
+// The "I'm busy" calendar that the app keeps in Outlook (copies of I'm busy events).
+const outlook = { cal: null, n: 0, copies: new Map() };
 const mock = http.createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
@@ -30,6 +32,31 @@ const mock = http.createServer((req, res) => {
     if (req.url.startsWith("/login/common/oauth2/v2.0/token")) return j(200, { access_token: "AT", refresh_token: "RT", expires_in: 3600 });
     if (req.url.startsWith("/graph/me?")) return j(200, { displayName: "Smoke Test", mail: "smoke@codeport.example" });
     if (req.url.startsWith("/graph/me/calendarView")) return j(200, { value: events });
+    const path = req.url.split("?")[0];
+    if (req.method === "GET" && path === "/graph/me/calendars")
+      return j(200, { value: [{ id: "DEFAULT", name: "Calendar" }, ...(outlook.cal ? [{ id: outlook.cal, name: "I'm busy" }] : [])] });
+    if (req.method === "POST" && path === "/graph/me/calendars") {
+      outlook.cal = `CAL${++outlook.n}`;
+      return j(201, { id: outlook.cal, name: JSON.parse(body).name });
+    }
+    let m = /^\/graph\/me\/calendars\/([^/]+)(\/.*)?$/.exec(path);
+    if (m) {
+      if (m[1] !== outlook.cal) return j(404, { error: { code: "ErrorItemNotFound" } });
+      if (!m[2] && req.method === "GET") return j(200, { id: outlook.cal });
+      if (!m[2] && req.method === "DELETE") { outlook.cal = null; outlook.copies.clear(); return j(204); }
+      if (m[2] === "/calendarView") return j(200, { value: [...outlook.copies.keys()].map((id) => ({ id })) });
+      if (m[2] === "/events" && req.method === "POST") {
+        const id = `COPY${++outlook.n}`;
+        outlook.copies.set(id, JSON.parse(body));
+        return j(201, { id });
+      }
+    }
+    m = /^\/graph\/me\/events\/(COPY\d+)$/.exec(path);
+    if (m) {
+      if (!outlook.copies.has(m[1])) return j(404, { error: { code: "ErrorItemNotFound" } });
+      if (req.method === "PATCH") { outlook.copies.set(m[1], { ...outlook.copies.get(m[1]), ...JSON.parse(body) }); return j(200, { id: m[1] }); }
+      if (req.method === "DELETE") { outlook.copies.delete(m[1]); return j(204); }
+    }
     if (req.method === "POST" && req.url === "/graph/me/events") {
       const b = JSON.parse(body);
       return j(201, { id: "AAMkTESTNEWcccccc", subject: b.subject, isAllDay: b.isAllDay, start: { dateTime: "2030-01-06T09:00:00.0000000" }, end: { dateTime: "2030-01-06T10:00:00.0000000" }, isOrganizer: true, isReminderOn: b.isReminderOn, reminderMinutesBeforeStart: b.reminderMinutesBeforeStart, attendees: b.attendees || [] });
@@ -55,6 +82,7 @@ const { run } = await import("./smoke.mjs");
 await run(async ({ call, cookie, setCookie }) => {
   assert.equal((await call("GET", "/api/config")).data.microsoft, true);
   assert.equal((await call("GET", "/api/microsoft")).data.connected, false);
+  assert.equal(outlook.cal, null);
   // I'm busy's own calendar works without Microsoft.
   const domains = (await call("GET", "/api/domains")).data;
   const team = domains.find((d) => d.name === "Codeport");
@@ -165,7 +193,51 @@ await run(async ({ call, cookie, setCookie }) => {
   await call("DELETE", "/api/events/AAMkTESTEVENT2bbbb");
   await call("DELETE", "/api/events/bad id", undefined, { expect: 400 });
 
-  // Disconnect: the default falls back to I'm busy.
+  // Copies in Outlook: connecting made the "I'm busy" calendar (the 2030 events are outside the copied window).
+  let mir = (await call("GET", "/api/microsoft")).data.mirror;
+  assert.equal(mir.enabled, true);
+  assert.equal(outlook.cal, "CAL1");
+  const soon = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
+  const near = (await call("POST", "/api/cal/events", { domainId: team.id, title: "Standup copy", start: `${soon}T10:00`, durationMinutes: 30, timezone: "Europe/Rome" })).data;
+  const copies = () => [...outlook.copies.values()];
+  assert.equal(copies().length, 1);
+  assert.equal(copies()[0].subject, "Standup copy");
+  assert.equal(copies()[0].reminderMinutesBeforeStart, 15);
+  assert.equal(copies()[0].attendees, undefined, "copies never invite anyone");
+  assert.match(copies()[0].body.content, /I'm busy · Codeport/);
+  // A change reaches the copy; a reminder-only change too (that's what the phone shows).
+  await call("PATCH", `/api/cal/events/${near.id}`, { title: "Standup (moved)", reminderMinutes: 5 });
+  assert.equal(copies()[0].subject, "Standup (moved)");
+  assert.equal(copies()[0].reminderMinutesBeforeStart, 5);
+  // The merged list doesn't show the copies a second time.
+  const week = (await call("GET", `/api/calendar?from=${soon}&to=${soon}&tz=Europe/Rome`)).data;
+  assert.equal(week.events.filter((x) => x.title === "Standup (moved)").length, 1);
+  // A copy deleted by hand in Outlook comes back on the next pass.
+  outlook.copies.clear();
+  assert.equal((await call("POST", "/api/microsoft/mirror/sync", { force: true })).data.written, 1);
+  assert.equal(copies().length, 1);
+  // The calendar deleted by hand: the next change makes a new one.
+  outlook.cal = null;
+  outlook.copies.clear();
+  await call("PATCH", `/api/cal/events/${near.id}`, { location: "Turin" });
+  assert.ok(outlook.cal && outlook.cal !== "CAL1", "a new calendar");
+  assert.equal(copies()[0].location.displayName, "Turin");
+  // Deleting the event deletes the copy.
+  await call("DELETE", `/api/cal/events/${near.id}`);
+  assert.equal(copies().length, 0);
+  // Turning copies off removes the calendar from Outlook; on again brings it back with the events.
+  const keep = (await call("POST", "/api/cal/events", { domainId: team.id, title: "Keep me", start: soon, allDay: true, timezone: "Europe/Rome" })).data;
+  assert.equal(copies()[0].isAllDay, true);
+  mir = (await call("PUT", "/api/microsoft/mirror", { enabled: false })).data;
+  assert.equal(mir.enabled, false);
+  assert.equal(outlook.cal, null);
+  await call("PATCH", `/api/cal/events/${keep.id}`, { title: "Keep me 2" });
+  assert.equal(copies().length, 0, "nothing is copied while off");
+  mir = (await call("PUT", "/api/microsoft/mirror", { enabled: true })).data;
+  assert.equal(mir.copies, 1);
+  assert.equal(copies()[0].subject, "Keep me 2");
+
+  // Disconnect: the default falls back to I'm busy, and the "I'm busy" calendar leaves Outlook.
   await call("DELETE", "/api/microsoft");
   assert.equal((await call("GET", "/api/microsoft")).data.connected, false);
   assert.equal((await call("GET", "/api/calendar/sources")).data.defaultCalendar, "imbusy");
