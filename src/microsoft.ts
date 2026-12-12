@@ -165,9 +165,11 @@ async function accessToken(userId: number) {
   }
 }
 
-async function graph(userId: number, method: string, path: string, body?: unknown) {
+export async function graph(userId: number, method: string, path: string, body?: unknown) {
   const token = await accessToken(userId);
-  const res = await fetch(GRAPH + path, {
+  // Paged answers give the next page as a full address on Graph itself.
+  const url = path.startsWith(GRAPH + "/") ? path : GRAPH + path;
+  const res = await fetch(url, {
     method,
     headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,

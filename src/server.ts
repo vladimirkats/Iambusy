@@ -10,6 +10,7 @@ import * as core from "./core.js";
 import { AppError, cleanEmail, validEmail, str, idOf, type Actor } from "./core.js";
 import { oauthRouter, connectedApps, revokeApp, baseUrl } from "./oauth.js";
 import * as ms from "./microsoft.js";
+import * as mirror from "./mirror.js";
 import * as cal from "./calendar.js";
 import { mcpRouter } from "./mcp.js";
 
@@ -273,6 +274,8 @@ app.get("/auth/microsoft/callback", async (req, res) => {
   }
   try {
     await ms.finishAuth(user.id, code, state, baseUrl(req));
+    // Fill the "I'm busy" calendar in Outlook with what this person already has.
+    await mirror.syncUser(user.id, { force: true });
     res.redirect("/?ms=connected#/calendar");
   } catch (e) {
     console.error("microsoft connect failed", (e as Error).message);
@@ -339,14 +342,30 @@ app.delete(
 app.get(
   "/api/microsoft",
   h(async (req, res) => {
-    res.json(await ms.status(uid(req)));
+    res.json({ ...(await ms.status(uid(req))), mirror: await mirror.mirrorStatus(uid(req)) });
   }),
 );
 app.delete(
   "/api/microsoft",
   h(async (req, res) => {
+    await mirror.teardown(uid(req));
     await ms.disconnect(uid(req));
     res.json({ ok: true });
+  }),
+);
+// Copies of I'm busy events in the person's Outlook: on/off, and a catch-up pass (at most every 15 minutes).
+app.put(
+  "/api/microsoft/mirror",
+  h(async (req, res) => {
+    await mirror.setEnabled(uid(req), req.body?.enabled === true);
+    res.json(await mirror.mirrorStatus(uid(req)));
+  }),
+);
+app.post(
+  "/api/microsoft/mirror/sync",
+  h(async (req, res) => {
+    const r = await mirror.syncUser(uid(req), { force: req.body?.force === true });
+    res.json({ ...r, status: await mirror.mirrorStatus(uid(req)) });
   }),
 );
 app.get(

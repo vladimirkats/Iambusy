@@ -8,6 +8,7 @@ import { db, type Row } from "./db.js";
 import { AppError, str, isDate, idOf, domainRole, listDomains, COLOR } from "./core.js";
 import * as ms from "./microsoft.js";
 import { zonedToMs, msToZoned, validTz, isLocal } from "./microsoft.js";
+import { syncEvent } from "./mirror.js";
 import { cleanAttendees, sendInvites, invitesEnabled, InviteError, type InviteEvent, type SendResult } from "./invite.js";
 
 const addDay = (ymd: string, n: number) => {
@@ -157,6 +158,7 @@ export async function createNative(userId: number, input: NativeInput) {
     reminder(input.reminderMinutes, t.all_day, false),
     attendees,
   );
+  await syncEvent(row!.id);
   const view = (await getNative(userId, row!.id, t.tz))!;
   if (attendees.length) view.invites = await sendInvites("REQUEST", inviteView(row!), { name: me.name || me.email, email: me.email }, attendees);
   return view;
@@ -202,6 +204,7 @@ export async function updateNative(userId: number, id: number, input: NativeInpu
     set("updated_at", new Date().toISOString());
     await db.run(`UPDATE events SET ${sets.join(", ")} WHERE id = ?`, ...vals, id);
   }
+  if (sets.length) await syncEvent(id);
   const view = (await getNative(userId, id, validTz(input.timezone)))!;
   const fresh = (await db.one("SELECT * FROM events WHERE id = ?", id))!;
   const added = after.filter((a) => !before.includes(a));
@@ -218,6 +221,7 @@ export async function updateNative(userId: number, id: number, input: NativeInpu
 export async function deleteNative(userId: number, id: number): Promise<SendResult | undefined> {
   const e = await mustEvent(userId, id);
   await db.run("DELETE FROM events WHERE id = ?", id);
+  await syncEvent(id);
   if (e.attendees?.length) return sendInvites("CANCEL", { ...inviteView(e), sequence: e.sequence + 1 }, await organizerOf(e), e.attendees);
 }
 

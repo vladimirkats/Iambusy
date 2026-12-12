@@ -458,6 +458,8 @@ async function loadCalendar(force = false) {
     const r = await api("GET", `/api/calendar?from=${key}&to=${shiftYmd(key, 6)}&tz=${encodeURIComponent(TZ)}`);
     if (S.cal.start === key) { c.events = r.events; c.sources = r.sources; c.errors = r.errors; c.defaultCalendar = r.defaultCalendar; c.defaultDomainId = r.defaultDomainId; }
     c.loaded = key; c.loadedAt = Date.now(); c.error = "";
+    // Keep the "I'm busy" calendar in Outlook up to date (the server does a full pass at most every 15 minutes).
+    if (msConnected() && !c.mirrorKick) { c.mirrorKick = true; api("POST", "/api/microsoft/mirror/sync", {}).then((m) => { c.mirror = m.status; }).catch(() => {}).finally(() => { setTimeout(() => { c.mirrorKick = false; }, 5 * 60_000); }); }
   } catch (e) {
     c.error = e.message; c.loaded = key;
   } finally {
@@ -564,6 +566,13 @@ function eventFormModal({ date, edit } = {}) {
     </form>`, "narrow");
 }
 
+function mirrorBlock() {
+  const m = S.cal.mirror;
+  const on = m ? m.enabled : true;
+  const info = !m ? "" : m.error ? `<small class="hint err-text">Last copy failed: ${esc(m.error)}</small>` : on ? `<small class="hint">${m.copies} event${m.copies === 1 ? "" : "s"} copied. Changes here show up in Outlook within seconds.</small>` : "";
+  return `<label class="check-row mirror-row"><input type="checkbox" data-act="mirror-toggle" ${on ? "checked" : ""}> <span><b>Copy I'm busy events to Outlook</b><br><small class="hint">A calendar named “I'm busy” in your Outlook, with the reminders — for iPhone and Outlook on Mac. Nobody gets an email from it.</small>${info}</span></label>`;
+}
+
 function addCalendarModal() {
   S.modal = { kind: "cal-add" };
   const canMs = S.config.microsoft && !msConnected();
@@ -581,6 +590,7 @@ function addCalendarModal() {
     <div class="sheet-body">
       <div class="note">★ The default calendar is where new events go — here and when you ask Claude — unless you pick another one.</div>
       ${S.cal.sources.map(row).join("")}
+      ${msConnected() ? mirrorBlock() : ""}
       <label class="field" style="margin-top:12px"><span>Default domain for new I'm busy events</span><select class="select" name="defaultDomain" data-act="cal-default-domain">${domainOpts}</select></label>
       ${canMs ? `<div class="block-title">Microsoft 365 / Outlook</div><div class="note">Your Outlook events and invitations, and you can add events to Outlook from here.</div><button class="btn block" data-act="ms-connect">Connect Microsoft 365</button>` : ""}
       <div class="block-title">Subscribe by link</div>
@@ -880,7 +890,19 @@ document.addEventListener("click", async (e) => {
       case "event-edit": eventFormModal({ edit: m.id }); break;
       case "event-open": S.modal = { kind: "event", id: el.dataset.ev }; renderModal(); break;
       case "event-allday": { const on = el.checked; $modal.querySelectorAll(".ev-times input").forEach((i) => (i.disabled = on)); break; }
-      case "src-add": addCalendarModal(); break;
+      case "src-add": {
+        if (msConnected()) { try { S.cal.mirror = (await api("GET", "/api/microsoft")).mirror; } catch {} }
+        addCalendarModal(); break;
+      }
+      case "mirror-toggle": {
+        const on = el.checked;
+        el.disabled = true;
+        try {
+          S.cal.mirror = await api("PUT", "/api/microsoft/mirror", { enabled: on });
+          toast(on ? `I'm busy events are being copied to Outlook (${S.cal.mirror.copies})` : "Removed the “I'm busy” calendar from Outlook");
+        } catch (err) { el.checked = !on; fail(err); }
+        addCalendarModal(); break;
+      }
       case "cal-default": {
         await api("PUT", "/api/calendar/default", { calendar: el.dataset.cal });
         await loadCalendar(true); addCalendarModal(); toast("Default calendar changed"); break;
