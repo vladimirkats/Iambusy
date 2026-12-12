@@ -516,3 +516,4 @@ button.stat:hover { transform: translateY(-1px); }
 .od-row:hover, .od-row .od-main:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .od-row .od-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; border: 0; background: none; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 10px; }
 .od-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-dialog-bg, .picker-dialog { z-index: 100000 !important; }

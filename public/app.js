@@ -658,6 +658,7 @@ function taskModal(id) {
       <div class="attach-actions">
         <label class="btn sm">${I.plusSm || "+"} File<input type="file" multiple hidden data-act="attach-files"></label>
         <button class="btn sm" data-act="attach-link-open">Link</button>
+        ${S.config.google ? `<button class="btn sm" data-act="gdrive-open"><span class="att-ico mini" style="--c:#1a73e8">G</span> Google Drive</button>` : ""}
         ${S.config.microsoft ? `<button class="btn sm" data-act="onedrive-open"><span class="att-ico mini" style="--c:#0364b8">O</span> OneDrive</button>` : ""}
       </div>
       <form class="attach-link-form" data-form="attach-link" hidden><input class="input" name="url" type="url" inputmode="url" placeholder="https:// — Google Drive, OneDrive, Dropbox or any link" required autocomplete="off"><div class="share-row"><input class="input" name="name" placeholder="Name (optional)" maxlength="200" autocomplete="off"><button class="btn" type="submit">Attach</button></div></form>
@@ -688,6 +689,55 @@ function fileGlyph(a) {
 function attachmentRow(a) {
   const meta = [KIND_LABEL[a.kind], a.kind === "upload" ? fmtSize(a.size) : ""].filter(Boolean).join(" · ");
   return `<div class="att-row">${fileGlyph(a)}<a class="att-name" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a><small class="muted">${esc(meta)}</small><button class="icon-btn" data-act="attach-del" data-att="${a.id}" title="Remove">${I.x}</button></div>`;
+}
+
+// ---------- Google Drive picker (Google's own window) ----------
+let gapiLoaded = null;
+function loadGooglePicker() {
+  gapiLoaded ||= new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://apis.google.com/js/api.js";
+    s.onload = () => window.gapi.load("picker", { callback: resolve, onerror: reject });
+    s.onerror = () => { gapiLoaded = null; reject(new Error("Couldn't load Google's file picker. Check the connection and try again.")); };
+    document.head.appendChild(s);
+  });
+  return gapiLoaded;
+}
+async function openGoogleDrive(taskId) {
+  let st = {};
+  try { st = await api("GET", "/api/google"); } catch {}
+  if (!st.connected) {
+    if (!confirm("Connect Google Drive? Google will ask you to let I'm busy see the files you pick — only those files.")) return;
+    const t = taskById(taskId);
+    location.href = `/auth/google/start?back=${encodeURIComponent(`#/d/${t?.domainId || ""}`)}`;
+    return;
+  }
+  const [cfg] = await Promise.all([api("GET", "/api/google/picker"), loadGooglePicker()]);
+  const gp = window.google.picker;
+  const picker = new gp.PickerBuilder()
+    .addView(new gp.DocsView(gp.ViewId.DOCS).setIncludeFolders(true).setSelectFolderEnabled(true).setMode(gp.DocsViewMode.LIST))
+    .addView(new gp.DocsView(gp.ViewId.DOCS).setEnableDrives(true).setIncludeFolders(true).setSelectFolderEnabled(true))
+    .addView(new gp.DocsView(gp.ViewId.RECENTLY_PICKED))
+    .enableFeature(gp.Feature.MULTISELECT_ENABLED)
+    .enableFeature(gp.Feature.SUPPORT_DRIVES)
+    .setOAuthToken(cfg.token)
+    .setDeveloperKey(cfg.apiKey)
+    .setAppId(cfg.appId)
+    .setOrigin(location.origin)
+    .setTitle("Attach from Google Drive")
+    .setCallback(async (data) => {
+      if (data[gp.Response.ACTION] !== gp.Action.PICKED) return;
+      const docs = data[gp.Response.DOCUMENTS] || [];
+      let ok = 0;
+      for (const d of docs) {
+        try { await api("POST", `/api/tasks/${taskId}/gdrive`, { fileId: d[gp.Document.ID] }); ok++; } catch (e) { toast(e.message, true); }
+      }
+      S.modal = { kind: "task", id: taskId };
+      await refresh({ modal: true });
+      if (ok) toast(ok === 1 ? "Attached from Google Drive" : `${ok} files attached from Google Drive`);
+    })
+    .build();
+  picker.setVisible(true);
 }
 
 // ---------- OneDrive / SharePoint picker ----------
@@ -882,7 +932,7 @@ function domainModal(id) {
 
 async function accountModal() {
   S.modal = { kind: "account" };
-  try { [S.connections, S.cal.status] = await Promise.all([api("GET", "/api/connections"), S.config.microsoft ? api("GET", "/api/microsoft") : Promise.resolve(S.cal.status)]); } catch { S.connections = S.connections || []; }
+  try { [S.connections, S.cal.status, S.google] = await Promise.all([api("GET", "/api/connections"), S.config.microsoft ? api("GET", "/api/microsoft") : Promise.resolve(S.cal.status), S.config.google ? api("GET", "/api/google") : Promise.resolve(null)]); } catch { S.connections = S.connections || []; }
   if (S.modal?.kind !== "account") return;
   const mcpUrl = `${location.origin}/mcp`;
   const conns = (S.connections || []).map((c) => `<div class="conn"><span class="avatar lg" style="--c:#d97757">${esc((c.name || "?")[0].toUpperCase())}</span><div class="who"><b>${esc(c.name)}</b><small>${esc(c.host)} · connected ${esc(new Date(c.since).toLocaleDateString("en-GB", { day: "numeric", month: "short" }))}</small></div><button class="btn sm" data-act="disconnect" data-client="${esc(c.clientId)}">Disconnect</button></div>`).join("");
@@ -905,6 +955,9 @@ async function accountModal() {
       ${S.cal.status?.available === false || S.config.microsoft === false ? `<div class="note">Not set up on this server yet.</div>`
         : S.cal.status?.connected ? `<div class="conn"><span class="avatar lg" style="--c:#0f6cbd">M</span><div class="who"><b>Microsoft 365</b><small>${esc(S.cal.status.email)}</small></div><button class="btn sm" data-act="ms-disconnect">Disconnect</button></div>`
         : `<button class="btn block" data-act="ms-connect">Connect Microsoft 365 calendar</button>`}
+      ${S.config.google ? `<div class="block-title">Files</div>
+      ${S.google?.connected ? `<div class="conn"><span class="avatar lg" style="--c:#1a73e8">G</span><div class="who"><b>Google Drive</b><small>${esc(S.google.email || "Connected")}</small></div><button class="btn sm" data-act="google-disconnect">Disconnect</button></div>`
+        : `<div class="note">Connect Google Drive to attach files from it to tasks. I'm busy only sees the files you pick.</div><a class="btn block" href="/auth/google/start?back=%23%2Ftoday">Connect Google Drive</a>`}` : ""}
       <div class="block-title">✳️ Connect to Claude</div>
       <div class="note">Let Claude read and manage your tasks: “What's due today?”, “Turn these meeting notes into tasks in Codeport”, “Add this summary to the investor task”.
         <ol class="steps">
@@ -987,6 +1040,7 @@ document.addEventListener("click", async (e) => {
       case "set-voice-lang": setVoiceLang(el.dataset.lang); accountModal(); break;
       case "account": accountModal(); break;
       case "ms-connect": location.href = "/auth/microsoft/start"; break;
+      case "google-disconnect": await api("DELETE", "/api/google"); S.google = null; toast("Google Drive disconnected"); await accountModal(); break;
       case "ms-disconnect": await api("DELETE", "/api/microsoft"); S.cal = { ...S.cal, status: null, loaded: "" }; toast("Microsoft 365 disconnected"); await accountModal(); break;
       case "cal-prev": S.cal.start = shiftYmd(S.cal.start, -7); render(); break;
       case "cal-next": S.cal.start = shiftYmd(S.cal.start, 7); render(); break;
@@ -1074,6 +1128,7 @@ document.addEventListener("click", async (e) => {
       case "sub-toggle": await api("PATCH", `/api/subtasks/${el.dataset.sub}`, { done: el.dataset.done !== "1" }); await refresh({ modal: true }); break;
       case "sub-del": await api("DELETE", `/api/subtasks/${el.dataset.sub}`); await refresh({ modal: true }); break;
       case "onedrive-open": await openOneDrive(m.id); break;
+      case "gdrive-open": await openGoogleDrive(m.id); break;
       case "od-tab": Object.assign(m, { view: el.dataset.view, path: [], search: "" }); await oneDriveLoad(); break;
       case "od-up": if (m.search) m.search = ""; else m.path.pop(); await oneDriveLoad(); break;
       case "od-site": m.path.push({ site: el.dataset.id, name: el.dataset.name }); await oneDriveLoad(); break;
@@ -1308,6 +1363,12 @@ async function boot() {
     return render();
   }
   if (returnAfterLogin()) return;
+  const gq = new URLSearchParams(location.search).get("google");
+  if (gq) {
+    history.replaceState(null, "", "/" + location.hash);
+    const gm = { connected: "Google Drive connected ✅ — use “Google Drive” in a task's attachments", denied: "Google sign-in was cancelled", off: "Google Drive isn't set up on this server yet", error: "Couldn't connect Google Drive. Try again." }[gq];
+    if (gm) setTimeout(() => toast(gm, gq !== "connected", 4000), 300);
+  }
   const msq = new URLSearchParams(location.search).get("ms");
   if (msq) {
     history.replaceState(null, "", "/" + location.hash);

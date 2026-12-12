@@ -262,6 +262,22 @@ CREATE TABLE IF NOT EXISTS ms_auth_states (
 );
 -- What a Microsoft connection was granted (OneDrive files are an opt-in on top of the calendar),
 -- and where to return after connecting.
+-- Google Drive connections (for attachments) and their sign-in states.
+CREATE TABLE IF NOT EXISTS google_accounts (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL DEFAULT '',
+  refresh_token TEXT NOT NULL,
+  access_token TEXT,
+  access_expires BIGINT NOT NULL DEFAULT 0,
+  connected_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS google_auth_states (
+  state_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  verifier TEXT NOT NULL,
+  back TEXT NOT NULL DEFAULT '',
+  expires_at BIGINT NOT NULL
+);
 ALTER TABLE ms_auth_states ADD COLUMN IF NOT EXISTS scopes TEXT NOT NULL DEFAULT '';
 ALTER TABLE ms_auth_states ADD COLUMN IF NOT EXISTS back TEXT NOT NULL DEFAULT '';
 ALTER TABLE ms_accounts ADD COLUMN IF NOT EXISTS scopes TEXT NOT NULL DEFAULT 'offline_access User.Read Calendars.ReadWrite';
@@ -288,6 +304,7 @@ export async function cleanup() {
   await db.run("DELETE FROM oauth_tokens WHERE expires_at < ?", now);
   await db.run("DELETE FROM pending_signups WHERE expires_at < ?", now);
   await db.run("DELETE FROM ms_auth_states WHERE expires_at < ?", now);
+  await db.run("DELETE FROM google_auth_states WHERE expires_at < ?", now);
   // Apps that registered but were never connected.
   await db.run(
     `DELETE FROM oauth_clients c WHERE c.created_at < now() - interval '1 day'

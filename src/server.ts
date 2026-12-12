@@ -13,6 +13,7 @@ import * as ms from "./microsoft.js";
 import * as mirror from "./mirror.js";
 import * as files from "./files.js";
 import * as onedrive from "./onedrive.js";
+import * as google from "./google.js";
 import * as cal from "./calendar.js";
 import { mcpRouter } from "./mcp.js";
 
@@ -113,7 +114,7 @@ app.get("/.well-known/openai-apps-challenge", (_req, res) => {
 });
 
 app.get("/api/config", (_req, res) => {
-  res.json({ emailLogin: emailEnabled, microsoft: ms.msEnabled, invites: emailEnabled });
+  res.json({ emailLogin: emailEnabled, microsoft: ms.msEnabled, invites: emailEnabled, google: google.googleEnabled });
 });
 
 // Sends a 6-digit code to an email and returns its hash. Throws AppError with a readable reason when it can't.
@@ -294,6 +295,34 @@ app.get("/auth/microsoft/callback", async (req, res) => {
     console.error("microsoft connect failed", (e as Error).message);
     const code = String((e as any).code || "").replace(/[^A-Za-z0-9_]/g, "");
     res.redirect(`/?ms=error${code ? `&code=${code}` : ""}#/calendar`);
+  }
+});
+
+// Google Drive: sign in to Google with access to the files the person picks.
+app.get("/auth/google/start", async (req, res, next) => {
+  try {
+    const user = await sessionUser(req);
+    if (!user) return res.redirect("/");
+    if (limited(`g:${user.id}`, 20, 3600_000)) return res.redirect("/?google=error");
+    res.redirect(await google.authUrl(user.id, baseUrl(req), req.query.back));
+  } catch (e) {
+    if (e instanceof AppError) return res.redirect("/?google=off");
+    next(e);
+  }
+});
+app.get("/auth/google/callback", async (req, res) => {
+  const user = await sessionUser(req).catch(() => null);
+  if (!user) return res.redirect("/");
+  const code = typeof req.query.code === "string" ? req.query.code : "";
+  const state = typeof req.query.state === "string" ? req.query.state : "";
+  if (!code || !state) return res.redirect(`/?google=${req.query.error === "access_denied" ? "denied" : "error"}`);
+  try {
+    const done = await google.finishAuth(user.id, code, state, baseUrl(req));
+    // Back to the page the person started from (a hash route of this app, checked when stored).
+    res.redirect(`/?google=connected${done.back}`);
+  } catch (e) {
+    console.error("google connect failed", (e as Error).message);
+    res.redirect("/?google=error");
   }
 });
 
@@ -641,6 +670,33 @@ app.post(
   "/api/tasks/:id/onedrive",
   h(async (req, res) => {
     const id = await onedrive.attach(uid(req), idOf(req.params.id), req.body?.drive, req.body?.item);
+    res.json({ id, task: await core.getTask(uid(req), idOf(req.params.id)) });
+  }),
+);
+app.get(
+  "/api/google",
+  h(async (req, res) => {
+    res.json(await google.status(uid(req)));
+  }),
+);
+app.delete(
+  "/api/google",
+  h(async (req, res) => {
+    await google.disconnect(uid(req));
+    res.json({ ok: true });
+  }),
+);
+app.get(
+  "/api/google/picker",
+  h(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json(await google.pickerConfig(uid(req)));
+  }),
+);
+app.post(
+  "/api/tasks/:id/gdrive",
+  h(async (req, res) => {
+    const id = await google.attach(uid(req), idOf(req.params.id), req.body?.fileId);
     res.json({ id, task: await core.getTask(uid(req), idOf(req.params.id)) });
   }),
 );
