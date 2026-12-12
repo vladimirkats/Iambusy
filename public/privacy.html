@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy — I'm busy</title>
+<link rel="icon" href="/favicon.png">
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.6 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; color: #1c1c28; background: #f5f5f8; }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 20px 64px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
+  header img { width: 44px; height: 44px; border-radius: 11px; }
+  header a { color: inherit; text-decoration: none; font-weight: 700; font-size: 20px; }
+  h1 { font-size: 30px; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 32px 0 8px; }
+  .muted { color: #6b6b80; }
+  a { color: #5b5cf0; }
+  code { background: rgba(91,92,240,.1); padding: 1px 6px; border-radius: 6px; }
+  footer { margin-top: 48px; font-size: 14px; color: #6b6b80; }
+  footer a { margin-right: 14px; }
+  @media (prefers-color-scheme: dark) { body { background: #121218; color: #e8e8f0; } .muted, footer { color: #9a9ab0; } }
+</style>
+</head>
+<body><main>
+<header><img src="/icon-180.png" alt=""><a href="/">I'm busy</a></header>
+<h1>Privacy policy</h1>
+<p class="muted">Last updated: 12 December 2026</p>
+
+<p>I'm busy is a task manager and calendar at <a href="https://iambusy.today">iambusy.today</a>. It is run by Codeport (Vladimir Kats, Italy), "we" below. This policy says what we collect, why, where it is kept, who else handles it, and how you can get it deleted. Questions: <a href="mailto:support@codeport.diy">support@codeport.diy</a>.</p>
+
+<h2>What we collect</h2>
+<ul>
+  <li><b>Account:</b> your name, your email address and, if you set one, a password. We store only a one-way hash of the password (bcrypt), never the password itself.</li>
+  <li><b>Your content:</b> domains, tasks, notes, checklists, due dates, calendar events, and the email addresses of people you share with or invite.</li>
+  <li><b>Connected calendars (only if you connect them):</b> for Microsoft 365, an access token that lets I'm busy read and write your Outlook calendar, stored encrypted; for calendar links (.ics), the link, stored encrypted. Events from these calendars are read when you open the calendar and are not stored by us, except the copies of I'm busy events we write into your Outlook.</li>
+  <li><b>Connected AI assistants (only if you connect them):</b> when you connect I'm busy to Claude or ChatGPT, we keep a record of that connection and its access tokens, so the assistant can read and change your I'm busy data on your behalf.</li>
+  <li><b>Sign-in:</b> a session cookie that keeps you signed in, and short-lived sign-in codes (valid for 10 minutes).</li>
+  <li><b>Server logs:</b> technical logs (time, request path, errors, IP address) kept by our hosting provider for security and troubleshooting.</li>
+</ul>
+<p>We don't use advertising or analytics trackers, we don't sell your data, and we don't use it to train AI models.</p>
+
+<h2>Why we use it</h2>
+<p>Only to run the service you asked for: to sign you in, store and show your tasks and events, share them with the people you choose, send the emails the app sends (sign-in codes, share notices, event invitations), keep your connected calendars in sync, and keep the service secure. The legal basis is the contract with you (providing the service) and our legitimate interest in keeping it secure.</p>
+
+<h2>Who else handles your data</h2>
+<ul>
+  <li><b>Google Cloud</b> hosts the app and its database (United States, us-east1).</li>
+  <li><b>Google (Gmail)</b> delivers the emails the app sends.</li>
+  <li><b>Microsoft</b>, only if you connect Microsoft 365: your Outlook calendar is read and written through Microsoft Graph.</li>
+  <li><b>Anthropic (Claude) or OpenAI (ChatGPT)</b>, only if you connect I'm busy to them: the assistant receives the I'm busy data it asks for while you use it. Their own privacy policies apply to what they do with it.</li>
+  <li><b>People you share with:</b> members of a shared domain see its tasks and events; people you invite to an event get an email with its details.</li>
+</ul>
+<p>Some of these providers process data outside the European Union; they do so under the European Commission's standard contractual clauses or an equivalent safeguard.</p>
+
+<h2>How long we keep it</h2>
+<p>We keep your account and content until you delete them. Deleting your account removes your account, your domains (including the tasks and events in them, also for the people you shared them with), your connections and tokens at once; copies may remain in encrypted database backups for up to 30 days. Sign-in codes expire after 10 minutes. Server logs are kept for up to 30 days.</p>
+
+<h2>Your rights</h2>
+<p>You can see and change your data in the app at any time, and delete your account in <b>Account → Delete account</b>. You can disconnect Microsoft 365, calendar links and AI assistants in the app too. You can also ask us for a copy of your data, a correction, deletion, or to restrict or object to processing, at <a href="mailto:support@codeport.diy">support@codeport.diy</a>; we answer within 30 days. If you are in the EU, you can complain to your data protection authority (in Italy, the Garante per la protezione dei dati personali).</p>
+
+<h2>Security</h2>
+<p>Traffic is encrypted (HTTPS). Passwords are hashed, and calendar tokens and links are encrypted at rest. Access to the production systems is limited to the people who run the service.</p>
+
+<h2>Children</h2>
+<p>I'm busy is not meant for children under 16, and we don't knowingly collect their data.</p>
+
+<h2>Changes</h2>
+<p>If we change this policy, we update the date above, and for significant changes we tell you in the app or by email.</p>
+<footer><a href="/help">Help</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="mailto:support@codeport.diy">support@codeport.diy</a></footer>
+</main></body>
+</html>

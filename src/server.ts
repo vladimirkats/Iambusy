@@ -100,6 +100,13 @@ app.get("/healthz", (_req, res) => {
   res.json({ ok: true });
 });
 
+// Domain check for the ChatGPT plugin directory: the token OpenAI shows during submission.
+app.get("/.well-known/openai-apps-challenge", (_req, res) => {
+  const token = (process.env.OPENAI_APPS_CHALLENGE || "").trim();
+  if (!token) return res.status(404).type("text/plain").send("Not found");
+  res.type("text/plain").send(token);
+});
+
 app.get("/api/config", (_req, res) => {
   res.json({ emailLogin: emailEnabled, microsoft: ms.msEnabled, invites: emailEnabled });
 });
@@ -319,6 +326,21 @@ app.patch(
       await db.run("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?", uid(req), sha(token || ""));
       await db.run("DELETE FROM oauth_tokens WHERE user_id = ?", uid(req));
     }
+    res.json({ ok: true });
+  }),
+);
+
+// Delete the account and everything in it. The person types their email to confirm.
+app.delete(
+  "/api/me",
+  h(async (req, res) => {
+    const u = (await db.one("SELECT email FROM users WHERE id = ?", uid(req)))!;
+    const typed = typeof req.body?.confirm === "string" ? req.body.confirm.trim().toLowerCase() : "";
+    if (typed !== String(u.email).toLowerCase()) return res.status(400).json({ error: "Type your email address to confirm." });
+    // Remove the "I'm busy" calendar from Outlook while the connection still works; then everything else.
+    await mirror.teardown(uid(req)).catch(() => {});
+    await db.run("DELETE FROM users WHERE id = ?", uid(req));
+    res.setHeader("Set-Cookie", "sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
     res.json({ ok: true });
   }),
 );
@@ -616,6 +638,7 @@ app.use("/api", (_req, res) => {
 // ---------- web app ----------
 app.use(
   express.static(PUBLIC_DIR, {
+    extensions: ["html"], // /privacy, /terms, /help
     setHeaders(res, file) {
       if (file.endsWith("sw.js") || file.endsWith(".html")) res.setHeader("Cache-Control", "no-cache");
     },
