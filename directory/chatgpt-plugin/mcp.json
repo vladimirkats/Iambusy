@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "im-busy": {
+      "type": "streamable-http",
+      "url": "https://iambusy.today/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationUrl": "https://iambusy.today/oauth/authorize",
+            "tokenUrl": "https://iambusy.today/oauth/token",
+            "client": { "mode": "dcr", "registrationUrl": "https://iambusy.today/oauth/register" }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "im-busy",
+  "version": "1.0.0",
+  "description": "Tasks, domains and calendar from I'm busy: find, create and complete tasks, plan your week and schedule meetings.",
+  "author": { "name": "Vladimir Kats", "email": "support@codeport.diy", "url": "https://iambusy.today" },
+  "homepage": "https://iambusy.today",
+  "keywords": ["tasks", "to-do", "calendar", "productivity", "planning"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "I'm busy",
+        "shortDescription": "Your tasks, projects and calendar, managed from chat.",
+        "longDescription": "I'm busy keeps every area of your life and work — called domains — with its tasks and calendar in one place. With this plugin ChatGPT can show what's due today or this week, find and open tasks, create tasks with due dates, priorities, notes and checklists, turn meeting notes into a task list, complete and update tasks, share tasks and domains with people by email, and read and create calendar events — including meetings with email invitations. It works with I'm busy's own calendar and, if you connect it in I'm busy, your Microsoft 365 (Outlook) calendar. ChatGPT asks before deleting anything or inviting people.",
+        "developerName": "Vladimir Kats",
+        "category": "Productivity",
+        "websiteURL": "https://iambusy.today",
+        "privacyPolicyURL": "https://iambusy.today/privacy",
+        "termsOfServiceURL": "https://iambusy.today/terms",
+        "defaultPrompt": [
+          "What's due this week in I'm busy?",
+          "Add a task to call the plumber tomorrow in Home",
+          "Turn these meeting notes into tasks in Work",
+          "What's on my calendar tomorrow?"
+        ],
+        "brandColor": "#5B5CF0",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/logo.png"
+      }
+    }
+  }
+}
