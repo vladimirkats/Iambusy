@@ -61,3 +61,27 @@ export async function sendShareNotice(to: string, byName: string, what: string) 
     console.error("share email failed", (e as Error).message);
   }
 }
+
+/** Sends a message from the app's mailbox under another display name (used for invitations). */
+export async function sendRaw(m: {
+  fromName: string;
+  replyTo?: string;
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+  icalEvent?: { method: string; content: string; filename: string };
+}) {
+  if (!transport) throw new Error("Email is not configured");
+  // Gmail only sends as the signed-in address, so the person shows as the display name.
+  const address = (/<([^>]+)>/.exec(from)?.[1] || user).trim();
+  await transport.sendMail({
+    from: { name: m.fromName.replace(/["\r\n]/g, "").slice(0, 120), address },
+    replyTo: m.replyTo,
+    to: m.to,
+    subject: m.subject.replace(/[\r\n]+/g, " "),
+    text: m.text,
+    html: m.html,
+    icalEvent: m.icalEvent,
+  });
+}

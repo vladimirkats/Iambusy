@@ -40,6 +40,11 @@ async function api(method, url, body) {
 }
 
 let toastTimer;
+function inviteToast(inv, okMsg) {
+  if (inv?.failed?.length) return toast(`${okMsg}, but the email to ${inv.failed.join(", ")} didn't go out. Try again later.`, true, 7000);
+  if (inv?.sent?.length) return toast(`${okMsg} · emailed ${inv.sent.length === 1 ? inv.sent[0] : `${inv.sent.length} people`}`, false, 4000);
+  toast(okMsg);
+}
 function toast(msg, isErr = false, ms = 2600) {
   $toast.textContent = msg;
   $toast.className = "show" + (isErr ? " err" : "");
@@ -520,7 +525,7 @@ function eventModal(id) {
       <div class="note">${where}</div>
       ${e.location ? `<div class="note">📍 ${esc(e.location)}</div>` : ""}
       ${isMs && e.organizer ? `<div class="note">Organizer: ${esc(e.organizer)}${e.isOrganizer ? " (you)" : ""}</div>` : ""}
-      ${isMs && e.attendees?.length ? `<div class="note">With: ${e.attendees.map(esc).join(", ")}</div>` : ""}
+      ${e.attendees?.length ? `<div class="note">${isMs ? "With" : "Invited"}: ${e.attendees.map(esc).join(", ")}</div>` : ""}
       ${e.source !== "imbusy" && !isMs ? "" : `<div class="note">⏰ ${esc(rem)}</div>`}
       ${e.notes ? `<div class="note ev-notes">${esc(e.notes)}</div>` : ""}
       ${invite && !e.cancelled ? `<div class="block-title">Your answer${e.response && e.response !== "none" && e.response !== "notResponded" ? ` · now: ${esc(e.response.replace(/([A-Z])/g, " $1").toLowerCase())}` : ""}</div>
@@ -553,9 +558,7 @@ function eventFormModal({ date, edit } = {}) {
       ${e?.allDay && e.end !== e.start ? `<label class="field"><span>Last day</span><input class="input" type="date" name="lastDate" value="${e.end}"></label>` : ""}
       <label class="field"><span>Reminder</span><select class="select" name="reminder">${REMINDERS.map(([v, l]) => `<option value="${v ?? ""}" ${v === rem ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       <label class="field"><span>Location</span><input class="input" name="location" maxlength="250" value="${esc(e?.location || "")}"></label>
-      ${e ? "" : msConnected()
-        ? `<label class="field ev-invite"><span>Invite people (emails, comma-separated)</span><input class="input" name="attendees" type="text" inputmode="email" autocapitalize="off" autocorrect="off" data-act="event-invite" placeholder="avia@codeport.diy"><small class="hint">Invitations go out from Outlook (${esc(S.cal.sources.find((s) => s.id === "microsoft").name)}), so the event is created there.</small></label>`
-        : S.config.microsoft ? `<div class="note ev-invite">To invite people by email, <a href="#" data-act="ms-connect">connect Microsoft 365</a> — invitations are sent from your Outlook.</div>` : ""}
+      ${e && e.source !== "imbusy" ? "" : !S.config.invites && !msConnected() ? "" : `<label class="field ev-invite" ${!S.config.invites && target === "imbusy" ? "hidden" : ""}><span>Invite people (emails, comma-separated)</span><input class="input" name="attendees" type="text" inputmode="email" autocapitalize="off" autocorrect="off" placeholder="avia@codeport.diy" value="${esc((e?.attendees || []).join(", "))}"><small class="hint" data-hint="imbusy" ${target === "imbusy" ? "" : "hidden"}>Each person gets an email invitation from I'm busy in your name, with Accept / Decline. Answers go to ${esc(S.me.email)}.</small><small class="hint" data-hint="microsoft" ${target === "microsoft" ? "" : "hidden"}>Outlook sends the invitations.</small></label>`}
       <label class="field"><span>Notes</span><textarea class="input" name="notes" rows="3" maxlength="8000">${esc(e?.notes || "")}</textarea></label>
       <button class="btn primary block" type="submit">${e ? "Save" : "Add to calendar"}</button>
     </form>`, "narrow");
@@ -901,10 +904,10 @@ document.addEventListener("click", async (e) => {
       case "event-delete": {
         const ev = S.cal.events.find((x) => x.id === m.id);
         if (!ev) break;
-        const note = ev.source === "imbusy" ? ` Everyone in ${ev.domainName} will stop seeing it.` : ev.isOrganizer && ev.attendees?.length ? " Attendees will get a cancellation." : "";
+        const note = (ev.source === "imbusy" ? ` Everyone in ${ev.domainName} will stop seeing it.` : "") + ((ev.source === "imbusy" || ev.isOrganizer) && ev.attendees?.length ? " Invited people will get a cancellation." : "");
         if (!confirm(`Delete “${ev.title}”?${note}`)) break;
-        await api("DELETE", ev.source === "imbusy" ? `/api/cal/events/${ev.id}` : `/api/events/${encodeURIComponent(ev.id)}`);
-        closeModal(); toast("Event deleted"); await loadCalendar(true); break;
+        const r = await api("DELETE", ev.source === "imbusy" ? `/api/cal/events/${ev.id}` : `/api/events/${encodeURIComponent(ev.id)}`);
+        closeModal(); inviteToast(r?.invites, "Event deleted"); await loadCalendar(true); break;
       }
       case "theme-toggle": applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); render(); break;
       case "set-theme": applyTheme(el.dataset.theme); accountModal(); render(); break;
@@ -1001,8 +1004,10 @@ document.addEventListener("submit", async (e) => {
       case "event-save": {
         const allDay = Boolean(f.allDay);
         const editing = S.cal.events.find((x) => x.id === S.modal?.id);
-        const invitees = !editing && f.attendees ? f.attendees.split(/[,;\s]+/).filter(Boolean) : [];
-        const target = editing ? editing.source : invitees.length && msConnected() ? "microsoft" : f.target || "imbusy";
+        const invitees = f.attendees !== undefined ? f.attendees.split(/[,;\s]+/).map((x) => x.trim().toLowerCase()).filter(Boolean) : null;
+        const target = editing ? editing.source : f.target || "imbusy";
+        const fresh = (invitees || []).filter((x) => !(editing?.attendees || []).includes(x));
+        if (fresh.length && !confirm(`Send an invitation to ${fresh.join(", ")}?`)) break;
         const body = {
           title: f.title, timezone: TZ, allDay,
           start: allDay ? f.date : `${f.date}T${f.start}`,
@@ -1010,16 +1015,16 @@ document.addEventListener("submit", async (e) => {
           location: f.location, notes: f.notes,
           reminderMinutes: f.reminder === "" ? null : Number(f.reminder),
         };
+        let saved;
         if (target === "imbusy") {
-          body.domainId = Number(f.domainId);
-          if (editing) await api("PATCH", `/api/cal/events/${editing.id}`, body);
-          else await api("POST", "/api/cal/events", body);
+          if (f.domainId) body.domainId = Number(f.domainId);
+          if (invitees) body.attendees = invitees;
+          saved = editing ? await api("PATCH", `/api/cal/events/${editing.id}`, body) : await api("POST", "/api/cal/events", body);
         } else {
-          if (invitees.length) { if (!confirm(`Send an invitation to ${invitees.join(", ")}?`)) break; body.attendees = invitees; }
-          if (editing) await api("PATCH", `/api/events/${encodeURIComponent(editing.id)}`, body);
-          else await api("POST", "/api/events", body);
+          if (!editing && invitees?.length) body.attendees = invitees;
+          saved = editing ? await api("PATCH", `/api/events/${encodeURIComponent(editing.id)}`, body) : await api("POST", "/api/events", body);
         }
-        closeModal(); toast(editing ? "Saved" : "Added to your calendar"); await loadCalendar(true); break;
+        closeModal(); inviteToast(saved?.invites, editing ? "Saved" : "Added to your calendar"); await loadCalendar(true); break;
       }
       case "src-add": {
         await api("POST", "/api/calendar/sources", { url: f.url.trim(), name: f.name || undefined });
@@ -1062,14 +1067,8 @@ document.addEventListener("change", async (e) => {
   const outlook = e.target.value === "microsoft";
   const form = e.target.closest("form");
   form.querySelector(".ev-domain")?.toggleAttribute("hidden", outlook);
-});
-// Typing an invitee switches the event to Outlook, which sends the invitations.
-document.addEventListener("input", (e) => {
-  if (e.target.name !== "attendees" || !e.target.closest("form[data-form=event-save]")) return;
-  const sel = e.target.form.querySelector("select[name=target]");
-  if (!sel || !e.target.value.trim() || sel.value === "microsoft") return;
-  sel.value = "microsoft";
-  e.target.form.querySelector(".ev-domain")?.toggleAttribute("hidden", true);
+  form.querySelectorAll("[data-hint]").forEach((h) => h.toggleAttribute("hidden", h.dataset.hint !== e.target.value));
+  form.querySelector(".ev-invite")?.toggleAttribute("hidden", !outlook && !S.config.invites);
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && S.modal) { document.activeElement?.blur(); closeModal(); }

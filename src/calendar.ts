@@ -8,6 +8,7 @@ import { db, type Row } from "./db.js";
 import { AppError, str, isDate, idOf, domainRole, listDomains, COLOR } from "./core.js";
 import * as ms from "./microsoft.js";
 import { zonedToMs, msToZoned, validTz, isLocal } from "./microsoft.js";
+import { cleanAttendees, sendInvites, invitesEnabled, InviteError, type InviteEvent, type SendResult } from "./invite.js";
 
 const addDay = (ymd: string, n: number) => {
   const d = new Date(ymd + "T12:00:00Z");
@@ -40,6 +41,8 @@ export interface CalEvent {
   onlineUrl?: string | null;
   attendees?: string[];
   webLink?: string;
+  // I'm busy only: what happened to the email invitations of the last change
+  invites?: SendResult;
 }
 
 // ---------- I'm busy events ----------
@@ -54,7 +57,38 @@ export interface NativeInput {
   notes?: unknown;
   reminderMinutes?: unknown;
   timezone?: unknown;
+  attendees?: unknown; // emails to invite; on update, the full new list
 }
+
+function attendeesOf(v: unknown, organizer: string) {
+  try {
+    return cleanAttendees(v, organizer);
+  } catch (e) {
+    if (e instanceof InviteError) throw new AppError(400, e.message);
+    throw e;
+  }
+}
+
+async function organizerOf(e: Row) {
+  const u = (await db.one("SELECT name, email FROM users WHERE id = ?", e.creator_id))!;
+  return { name: u.name || u.email, email: u.email as string };
+}
+
+const inviteView = (e: Row): InviteEvent => ({
+  id: e.id,
+  sequence: e.sequence,
+  title: e.title,
+  notes: e.notes,
+  location: e.location,
+  allDay: e.all_day,
+  startAt: e.start_at ? new Date(e.start_at).toISOString() : null,
+  endAt: e.end_at ? new Date(e.end_at).toISOString() : null,
+  startDate: e.start_date,
+  endDate: e.end_date,
+  tz: e.tz,
+});
+
+const merge = (a: SendResult, b: SendResult): SendResult => ({ sent: [...a.sent, ...b.sent], failed: [...a.failed, ...b.failed] });
 
 function times(input: NativeInput) {
   const tz = validTz(input.timezone);
@@ -103,9 +137,12 @@ export async function createNative(userId: number, input: NativeInput) {
   const title = str(input.title, 250);
   if (!title) throw new AppError(400, "Give the event a title.");
   const t = times(input);
+  const me = (await db.one("SELECT name, email FROM users WHERE id = ?", userId))!;
+  const attendees = attendeesOf(input.attendees, me.email);
+  if (attendees.length && !invitesEnabled) throw new AppError(409, "Email isn't set up for this app, so it can't send invitations.");
   const row = await db.one(
-    `INSERT INTO events (domain_id, creator_id, title, notes, location, all_day, start_at, end_at, start_date, end_date, tz, reminder_minutes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+    `INSERT INTO events (domain_id, creator_id, title, notes, location, all_day, start_at, end_at, start_date, end_date, tz, reminder_minutes, attendees)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
     domainId,
     userId,
     title,
@@ -118,8 +155,11 @@ export async function createNative(userId: number, input: NativeInput) {
     t.end_date,
     t.tz,
     reminder(input.reminderMinutes, t.all_day, false),
+    attendees,
   );
-  return (await getNative(userId, row!.id, t.tz))!;
+  const view = (await getNative(userId, row!.id, t.tz))!;
+  if (attendees.length) view.invites = await sendInvites("REQUEST", inviteView(row!), { name: me.name || me.email, email: me.email }, attendees);
+  return view;
 }
 
 export async function updateNative(userId: number, id: number, input: NativeInput) {
@@ -143,21 +183,42 @@ export async function updateNative(userId: number, id: number, input: NativeInpu
   }
   const r = reminder(input.reminderMinutes, input.start !== undefined ? isDate(input.start) : e.all_day, true);
   if (r !== undefined) set("reminder_minutes", r);
+  const organizer = await organizerOf(e);
+  const before: string[] = e.attendees || [];
+  const after = input.attendees !== undefined ? attendeesOf(input.attendees, organizer.email) : before;
+  if (after.some((a) => !before.includes(a)) && !invitesEnabled) throw new AppError(409, "Email isn't set up for this app, so it can't send invitations.");
+  if (input.attendees !== undefined) set("attendees", after);
   if (input.domainId !== undefined) {
     const target = idOf(input.domainId);
     if (!(await domainRole(userId, target))) throw new AppError(403, "You can't move this event there.");
     set("domain_id", target);
   }
+  // Guests hear about changes to what, when and where — not about reminders or domains.
+  const changed = ["title", "location", "notes", "start_at", "end_at", "start_date", "end_date", "all_day"].some((c) =>
+    sets.includes(`${c} = ?`),
+  );
+  if (changed && (before.length || after.length)) set("sequence", e.sequence + 1);
   if (sets.length) {
     set("updated_at", new Date().toISOString());
     await db.run(`UPDATE events SET ${sets.join(", ")} WHERE id = ?`, ...vals, id);
   }
-  return (await getNative(userId, id, validTz(input.timezone)))!;
+  const view = (await getNative(userId, id, validTz(input.timezone)))!;
+  const fresh = (await db.one("SELECT * FROM events WHERE id = ?", id))!;
+  const added = after.filter((a) => !before.includes(a));
+  const removed = before.filter((a) => !after.includes(a));
+  const kept = after.filter((a) => before.includes(a));
+  let sent: SendResult = { sent: [], failed: [] };
+  if (added.length) sent = merge(sent, await sendInvites("REQUEST", inviteView(fresh), organizer, added));
+  if (changed && kept.length) sent = merge(sent, await sendInvites("REQUEST", inviteView(fresh), organizer, kept, { update: true }));
+  if (removed.length) sent = merge(sent, await sendInvites("CANCEL", { ...inviteView(fresh), sequence: fresh.sequence + 1 }, organizer, removed));
+  if (sent.sent.length || sent.failed.length) view.invites = sent;
+  return view;
 }
 
-export async function deleteNative(userId: number, id: number) {
-  await mustEvent(userId, id);
+export async function deleteNative(userId: number, id: number): Promise<SendResult | undefined> {
+  const e = await mustEvent(userId, id);
   await db.run("DELETE FROM events WHERE id = ?", id);
+  if (e.attendees?.length) return sendInvites("CANCEL", { ...inviteView(e), sequence: e.sequence + 1 }, await organizerOf(e), e.attendees);
 }
 
 function nativeView(e: Row, tz: string): CalEvent {
@@ -177,6 +238,7 @@ function nativeView(e: Row, tz: string): CalEvent {
     domainId: e.domain_id,
     domainName: e.domain_name,
     createdBy: e.creator_name,
+    attendees: e.attendees || [],
   };
 }
 
