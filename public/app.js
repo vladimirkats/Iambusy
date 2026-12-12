@@ -178,7 +178,7 @@ function renderAuth() {
     body = `
       <p class="auth-sub">${a.purpose === "signup" ? "To confirm your email, enter" : "Enter"} the 6-digit code we sent to <b>${esc(a.email)}</b>.</p>
       <form data-form="code-verify">
-        <label class="field"><input class="input code-input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" required autofocus></label>
+        <label class="field"><input class="input code-input" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="••••••" required autofocus></label>
         <div class="form-error"></div>
         <button class="btn primary block" type="submit">Sign in</button>
       </form>
@@ -187,7 +187,7 @@ function renderAuth() {
   } else {
     const reg = a.mode === "register";
     body = `
-      <p class="auth-sub">${a.connecting ? "Sign in to connect I'm busy to Claude." : "Every domain, every task — one place."}</p>
+      <p class="auth-sub">${a.connecting ? "Sign in to connect I'm busy." : "Every domain, every task — one place."}</p>
       <div class="tabs">
         <button class="${reg ? "" : "on"}" data-act="auth-mode" data-mode="signin">Sign in</button>
         <button class="${reg ? "on" : ""}" data-act="auth-mode" data-mode="register">Create account</button>
@@ -225,6 +225,7 @@ async function submitAuth(form) {
   } catch (e) {
     errEl.textContent = e.message;
     btn.disabled = false;
+    if (form.dataset.form === "code-verify") { const c = form.querySelector(".code-input"); c?.focus(); c?.select(); }
   }
 }
 
@@ -1088,6 +1089,17 @@ document.addEventListener("change", async (e) => {
   }
 });
 document.addEventListener("input", (e) => { if (e.target.classList.contains("title-input")) autoGrow(e.target); });
+// Sign-in code: keep the digits only (a pasted "123 456" works too) and sign in as soon as all 6 are there.
+document.addEventListener("input", (e) => {
+  const el = e.target;
+  if (!el.classList?.contains("code-input")) return;
+  const digits = el.value.replace(/\D/g, "").slice(0, 6);
+  if (el.value !== digits) el.value = digits;
+  if (digits.length === 6 && el.dataset.sent !== digits) {
+    el.dataset.sent = digits;
+    el.form?.requestSubmit();
+  }
+});
 document.addEventListener("change", async (e) => {
   if (e.target.name === "defaultDomain") {
     try { await api("PUT", "/api/calendar/default", { domainId: Number(e.target.value) }); S.cal.defaultDomainId = Number(e.target.value); toast("Default domain saved"); } catch (err) { fail(err); }
