@@ -241,6 +241,19 @@ await run(async ({ call, cookie, setCookie }) => {
   await call("DELETE", "/api/microsoft");
   assert.equal((await call("GET", "/api/microsoft")).data.connected, false);
   assert.equal((await call("GET", "/api/calendar/sources")).data.defaultCalendar, "imbusy");
+
+  // Public pages for the app directories; the OpenAI domain check is off until its token is set.
+  for (const p of ["/privacy", "/terms", "/help"]) assert.match((await call("GET", p)).data, /support@codeport\.diy/);
+  await call("GET", "/.well-known/openai-apps-challenge", undefined, { expect: 404 });
+  // Deleting an account needs its email typed; then its session is gone. (A throwaway account, so the smoke test carries on.)
+  const saved = cookie();
+  setCookie("");
+  const gone = `gone-${Date.now()}@example.com`;
+  await call("POST", "/api/auth/register", { email: gone, name: "Gone", password: "throwaway-" + randomBytes(6).toString("hex") });
+  await call("DELETE", "/api/me", { confirm: "someone-else@example.com" }, { expect: 400 });
+  await call("DELETE", "/api/me", { confirm: gone.toUpperCase() });
+  await call("GET", "/api/me", undefined, { expect: 401 });
+  setCookie(saved);
   console.log("calendar: ok");
 }, { port: 8098, settings });
 

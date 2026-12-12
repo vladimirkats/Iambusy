@@ -398,7 +398,7 @@ function buildServer(me: Actor, req: Request) {
         domain: domainRef.optional().describe("Only I'm busy events of this domain"),
         timezone: tzArg,
       },
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: true, openWorldHint: true },
     },
     (a) =>
       run(async () => {

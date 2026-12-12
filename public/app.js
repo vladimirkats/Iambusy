@@ -201,7 +201,7 @@ function renderAuth() {
       </form>
       ${S.config.emailLogin ? `<div class="or">or</div><button class="btn block" data-act="code-request">✉️ Email me a sign-in code</button>` : ""}`;
   }
-  $app.innerHTML = `<div class="auth"><div class="auth-card"><div class="auth-hero">${mascot(124, "big")}</div><div class="auth-brand">I'm busy</div>${body}</div></div>`;
+  $app.innerHTML = `<div class="auth"><div class="auth-card"><div class="auth-hero">${mascot(124, "big")}</div><div class="auth-brand">I'm busy</div>${body}<div class="legal-links"><a href="/help" target="_blank">Help</a> · <a href="/privacy" target="_blank">Privacy</a> · <a href="/terms" target="_blank">Terms</a></div></div></div>`;
 }
 
 async function submitAuth(form) {
@@ -814,7 +814,8 @@ async function accountModal() {
       <div class="block-title">On your phone</div>
       <div class="note">iPhone: open this site in Safari → Share → <b>Add to Home Screen</b>. Android: Chrome menu → <b>Install app</b>.</div>
     </div>
-    <div class="sheet-foot"><span class="grow"></span><button class="btn sm" data-act="logout">Sign out</button></div>`, "narrow");
+    <div class="sheet-foot"><button class="btn sm ghost danger-text" data-act="delete-account">Delete account</button><span class="grow"></span><button class="btn sm" data-act="logout">Sign out</button></div>
+    <div class="legal-links"><a href="/help" target="_blank">Help</a> · <a href="/privacy" target="_blank">Privacy</a> · <a href="/terms" target="_blank">Terms</a></div>`, "narrow");
 }
 
 function autoGrow(el) {
@@ -933,6 +934,13 @@ document.addEventListener("click", async (e) => {
       }
       case "theme-toggle": applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); render(); break;
       case "set-theme": applyTheme(el.dataset.theme); accountModal(); render(); break;
+      case "delete-account": {
+        const typed = prompt(`This deletes your account and everything in it: your domains with their tasks and events (also for the people you shared them with), your connections to Outlook, Claude and ChatGPT. It can't be undone.\n\nType your email (${S.me.email}) to delete:`);
+        if (typed === null) break;
+        if (typed.trim().toLowerCase() !== S.me.email.toLowerCase()) { toast("The email didn't match — nothing was deleted.", true); break; }
+        await api("DELETE", "/api/me", { confirm: typed });
+        closeModal(); S.me = null; S.auth = { mode: "signin", step: "form", email: "" }; location.hash = ""; render(); toast("Your account was deleted"); break;
+      }
       case "logout": await api("POST", "/api/auth/logout", {}); closeModal(); S.me = null; S.auth = { mode: "signin", step: "form", email: "" }; location.hash = ""; render(); break;
       case "board-tab": S.boardTab = el.dataset.tab; render(); break;
       case "more-done": S.showAllDone = !S.showAllDone; render(); break;
