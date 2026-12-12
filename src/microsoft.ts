@@ -23,6 +23,12 @@ if ((CLIENT_ID || CLIENT_SECRET) && !msEnabled)
   console.error("Microsoft calendar is off: MS_CLIENT_ID, MS_CLIENT_SECRET and a 32-byte base64 TOKEN_KEY are all needed.");
 
 const SCOPES = "offline_access User.Read Calendars.ReadWrite";
+// OneDrive and SharePoint files, asked for only when the person connects their files.
+const FILE_SCOPES = "Files.ReadWrite.All Sites.Read.All";
+const withFiles = (s: string) => (s.includes("Files.") ? s : `${s} ${FILE_SCOPES}`);
+export const hasFiles = (s: string | null | undefined) => Boolean(s && s.includes("Files."));
+// After connecting, the app may return to a page of its own (a hash route), never elsewhere.
+const cleanBack = (v: unknown) => (typeof v === "string" && /^#\/[a-z]+(\/\d+)?$/.test(v) ? v : "");
 // The two base addresses can be pointed at a local stand-in for tests.
 const LOGIN = (process.env.MS_LOGIN_BASE || "https://login.microsoftonline.com") + `/${encodeURIComponent(TENANT)}/oauth2/v2.0`;
 const GRAPH = process.env.MS_GRAPH_BASE || "https://graph.microsoft.com/v1.0";
@@ -50,24 +56,29 @@ function open(sealed: string) {
 const redirectUri = (base: string) => `${base}/auth/microsoft/callback`;
 
 /** Where to send the browser to connect a Microsoft account (PKCE + state tied to this user). */
-export async function authUrl(userId: number, base: string) {
+export async function authUrl(userId: number, base: string, opts: { files?: boolean; back?: unknown } = {}) {
   if (!msEnabled) throw new AppError(400, "Microsoft calendar is not set up on this server.");
   const state = randomBytes(24).toString("base64url");
   const verifier = randomBytes(48).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");
+  // Keep what is already granted (files stay granted on a reconnect), add files when asked.
+  const had = (await db.one("SELECT scopes FROM ms_accounts WHERE user_id = ?", userId))?.scopes as string | undefined;
+  const scopes = opts.files || hasFiles(had) ? withFiles(SCOPES) : SCOPES;
   await db.run(
-    "INSERT INTO ms_auth_states (state_hash, user_id, verifier, expires_at) VALUES (?, ?, ?, ?)",
+    "INSERT INTO ms_auth_states (state_hash, user_id, verifier, expires_at, scopes, back) VALUES (?, ?, ?, ?, ?, ?)",
     sha(state),
     userId,
     seal(verifier),
     Date.now() + 600_000,
+    scopes,
+    cleanBack(opts.back),
   );
   const q = new URLSearchParams({
     client_id: CLIENT_ID,
     response_type: "code",
     redirect_uri: redirectUri(base),
     response_mode: "query",
-    scope: SCOPES,
+    scope: scopes,
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
@@ -76,11 +87,11 @@ export async function authUrl(userId: number, base: string) {
   return `${LOGIN}/authorize?${q}`;
 }
 
-async function tokenRequest(params: Record<string, string>) {
+async function tokenRequest(params: Record<string, string>, scope = SCOPES) {
   const res = await fetch(`${LOGIN}/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET, scope: SCOPES, ...params }),
+    body: new URLSearchParams({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET, scope, ...params }),
   });
   const data = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok) {
@@ -98,18 +109,22 @@ async function tokenRequest(params: Record<string, string>) {
 /** Finishes the connection after Microsoft sends the browser back. The state must belong to this user. */
 export async function finishAuth(userId: number, code: string, state: string, base: string) {
   const row = await db.one(
-    "DELETE FROM ms_auth_states WHERE state_hash = ? AND user_id = ? AND expires_at > ? RETURNING verifier",
+    "DELETE FROM ms_auth_states WHERE state_hash = ? AND user_id = ? AND expires_at > ? RETURNING verifier, scopes, back",
     sha(state),
     userId,
     Date.now(),
   );
   if (!row) throw new AppError(400, "The connection link expired. Try again.");
-  const t = await tokenRequest({
-    grant_type: "authorization_code",
-    code,
-    redirect_uri: redirectUri(base),
-    code_verifier: open(row.verifier),
-  });
+  const scopes = (row.scopes as string) || SCOPES;
+  const t = await tokenRequest(
+    {
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri(base),
+      code_verifier: open(row.verifier),
+    },
+    scopes,
+  );
   if (!t.refresh_token) throw new AppError(502, "Microsoft didn't allow offline access. Try again.");
   const meRes = await fetch(`${GRAPH}/me?$select=displayName,mail,userPrincipalName`, {
     headers: { Authorization: `Bearer ${t.access_token}` },
@@ -117,21 +132,30 @@ export async function finishAuth(userId: number, code: string, state: string, ba
   const me = (await meRes.json().catch(() => ({}))) as Record<string, any>;
   const email = String(me.mail || me.userPrincipalName || "").toLowerCase();
   await db.run(
-    `INSERT INTO ms_accounts (user_id, ms_email, ms_name, refresh_token, access_token, access_expires) VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO ms_accounts (user_id, ms_email, ms_name, refresh_token, access_token, access_expires, scopes) VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (user_id) DO UPDATE SET ms_email = excluded.ms_email, ms_name = excluded.ms_name, refresh_token = excluded.refresh_token,
-       access_token = excluded.access_token, access_expires = excluded.access_expires, connected_at = now()`,
+       access_token = excluded.access_token, access_expires = excluded.access_expires, scopes = excluded.scopes, connected_at = now()`,
     userId,
     email,
     String(me.displayName || ""),
     seal(t.refresh_token),
     seal(t.access_token),
     Date.now() + (t.expires_in - 120) * 1000,
+    scopes,
   );
+  return { back: (row.back as string) || "", files: hasFiles(scopes) };
 }
 
 export async function status(userId: number) {
-  const a = await db.one("SELECT ms_email, ms_name, connected_at FROM ms_accounts WHERE user_id = ?", userId);
-  return { available: msEnabled, connected: Boolean(a), email: a?.ms_email || null, name: a?.ms_name || null, since: a?.connected_at || null };
+  const a = await db.one("SELECT ms_email, ms_name, connected_at, scopes FROM ms_accounts WHERE user_id = ?", userId);
+  return {
+    available: msEnabled,
+    connected: Boolean(a),
+    email: a?.ms_email || null,
+    name: a?.ms_name || null,
+    since: a?.connected_at || null,
+    files: hasFiles(a?.scopes),
+  };
 }
 
 export async function disconnect(userId: number) {
@@ -147,7 +171,7 @@ async function accessToken(userId: number) {
   if (!a) throw new AppError(409, NOT_CONNECTED);
   if (a.access_token && Number(a.access_expires) > Date.now()) return open(a.access_token);
   try {
-    const t = await tokenRequest({ grant_type: "refresh_token", refresh_token: open(a.refresh_token) });
+    const t = await tokenRequest({ grant_type: "refresh_token", refresh_token: open(a.refresh_token) }, a.scopes || SCOPES);
     await db.run(
       "UPDATE ms_accounts SET access_token = ?, access_expires = ?, refresh_token = COALESCE(?, refresh_token) WHERE user_id = ?",
       seal(t.access_token),

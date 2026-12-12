@@ -621,6 +621,7 @@ function renderModal() {
   if (m.kind === "task") return taskModal(m.id);
   if (m.kind === "domain") return domainModal(m.id);
   if (m.kind === "event") return eventModal(m.id);
+  if (m.kind === "onedrive") return oneDriveModal();
 }
 
 const sheetHead = (title) => `<div class="sheet-head"><h2>${title}</h2><button class="icon-btn" data-act="close" aria-label="Close">${I.x}</button></div>`;
@@ -657,6 +658,7 @@ function taskModal(id) {
       <div class="attach-actions">
         <label class="btn sm">${I.plusSm || "+"} File<input type="file" multiple hidden data-act="attach-files"></label>
         <button class="btn sm" data-act="attach-link-open">Link</button>
+        ${S.config.microsoft ? `<button class="btn sm" data-act="onedrive-open"><span class="att-ico mini" style="--c:#0364b8">O</span> OneDrive</button>` : ""}
       </div>
       <form class="attach-link-form" data-form="attach-link" hidden><input class="input" name="url" type="url" inputmode="url" placeholder="https:// — Google Drive, OneDrive, Dropbox or any link" required autocomplete="off"><div class="share-row"><input class="input" name="name" placeholder="Name (optional)" maxlength="200" autocomplete="off"><button class="btn" type="submit">Attach</button></div></form>
       <div class="block-title">${I.people.replace(/20/g, "15")} People</div>
@@ -686,6 +688,64 @@ function fileGlyph(a) {
 function attachmentRow(a) {
   const meta = [KIND_LABEL[a.kind], a.kind === "upload" ? fmtSize(a.size) : ""].filter(Boolean).join(" · ");
   return `<div class="att-row">${fileGlyph(a)}<a class="att-name" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a><small class="muted">${esc(meta)}</small><button class="icon-btn" data-act="attach-del" data-att="${a.id}" title="Remove">${I.x}</button></div>`;
+}
+
+// ---------- OneDrive / SharePoint picker ----------
+const OD_TABS = [["my", "My files"], ["shared", "Shared with me"], ["sites", "SharePoint"]];
+async function openOneDrive(taskId) {
+  let st = {};
+  try { st = await api("GET", "/api/microsoft"); } catch {}
+  if (!st.connected || !st.files) {
+    const t = taskById(taskId);
+    const ask = st.connected
+      ? "To pick files, I'm busy needs permission to your OneDrive and SharePoint files. Microsoft will ask you to allow it."
+      : "Sign in to Microsoft 365 to pick files from OneDrive and SharePoint. This also connects your Outlook calendar.";
+    if (!confirm(ask)) return;
+    location.href = `/auth/microsoft/start?files=1&back=${encodeURIComponent(`#/d/${t?.domainId || ""}`)}`;
+    return;
+  }
+  S.modal = { kind: "onedrive", taskId, view: "my", path: [], search: "", items: null, sites: null, libraries: null, loading: true, error: "" };
+  oneDriveModal();
+  oneDriveLoad();
+}
+async function oneDriveLoad() {
+  const m = S.modal;
+  if (m?.kind !== "onedrive") return;
+  const top = m.path.at(-1);
+  const q = new URLSearchParams();
+  if (m.search) q.set("search", m.search);
+  else if (top?.drive) { q.set("drive", top.drive); if (top.item) q.set("item", top.item); }
+  else { q.set("view", m.view); if (top?.site) q.set("site", top.site); }
+  m.loading = true; m.error = ""; oneDriveModal();
+  try {
+    const r = await api("GET", `/api/onedrive?${q}`);
+    if (S.modal !== m) return;
+    Object.assign(m, { items: r.items || null, sites: r.sites || null, libraries: r.libraries || null });
+  } catch (e) { m.error = e.message; }
+  m.loading = false;
+  if (S.modal === m) oneDriveModal();
+}
+function oneDriveModal() {
+  const m = S.modal;
+  const crumbs = [m.search ? `Search “${esc(m.search)}”` : OD_TABS.find(([v]) => v === m.view)[1], ...m.path.map((p) => esc(p.name))];
+  let body = "";
+  if (m.loading) body = `<div class="note">Loading…</div>`;
+  else if (m.error) body = `<div class="note err-text">${esc(m.error)}</div>`;
+  else if (m.sites) body = m.sites.length ? m.sites.map((x) => `<button class="od-row" data-act="od-site" data-id="${esc(x.id)}" data-name="${esc(x.name)}"><span class="att-ico" style="--c:#038387">S</span><span class="od-name">${esc(x.name)}</span></button>`).join("") : `<div class="note">No SharePoint sites you follow. Follow a site in SharePoint to see it here.</div>`;
+  else if (m.libraries) body = m.libraries.map((x) => `<button class="od-row" data-act="od-library" data-id="${esc(x.id)}" data-name="${esc(x.name)}"><span class="att-ico" style="--c:#038387">📚</span><span class="od-name">${esc(x.name)}</span></button>`).join("") || `<div class="note">No document libraries.</div>`;
+  else if (m.items) body = m.items.length ? m.items.map((x) => `<div class="od-row">
+      ${x.folder ? `<button class="od-main" data-act="od-folder" data-drive="${esc(x.driveId)}" data-id="${esc(x.id)}" data-name="${esc(x.name)}"><span class="att-ico" style="--c:#c79a00">📁</span><span class="od-name">${esc(x.name)}</span></button>`
+        : `<button class="od-main" data-act="od-pick" data-drive="${esc(x.driveId)}" data-id="${esc(x.id)}"><span class="att-ico" style="--c:#0364b8">${esc((x.name.split(".").pop() || "").slice(0, 4).toUpperCase())}</span><span class="od-name">${esc(x.name)}</span><small class="muted">${esc(fmtSize(x.size))}</small></button>`}
+      ${x.folder ? `<button class="btn sm" data-act="od-pick" data-drive="${esc(x.driveId)}" data-id="${esc(x.id)}" title="Attach the folder">Attach</button>` : ""}
+    </div>`).join("") : `<div class="note">${m.search ? "Nothing found." : "This folder is empty."}</div>`;
+  showModal(`${sheetHead("OneDrive")}
+    <div class="sheet-body">
+      <div class="seg od-tabs">${OD_TABS.map(([v, l]) => `<button class="${!m.search && m.view === v ? "on" : ""}" data-act="od-tab" data-view="${v}">${l}</button>`).join("")}</div>
+      <form class="share-row" data-form="od-search"><input class="input" name="q" type="search" placeholder="Search my OneDrive" value="${esc(m.search)}" autocomplete="off"><button class="btn" type="submit">Search</button></form>
+      <div class="od-crumbs">${m.path.length || m.search ? `<button class="btn sm ghost" data-act="od-up">‹ Back</button>` : ""}<span class="muted">${crumbs.join(" / ")}</span></div>
+      <div class="od-list">${body}</div>
+    </div>
+    <div class="sheet-foot"><span class="grow muted">The file stays in OneDrive; the task keeps its link.</span><button class="btn sm" data-act="od-done">Back to task</button></div>`, "narrow");
 }
 
 async function uploadFiles(taskId, list) {
@@ -1013,6 +1073,17 @@ document.addEventListener("click", async (e) => {
       case "form-due": $modal.querySelector("input[name=dueDate]").value = el.dataset.due; break;
       case "sub-toggle": await api("PATCH", `/api/subtasks/${el.dataset.sub}`, { done: el.dataset.done !== "1" }); await refresh({ modal: true }); break;
       case "sub-del": await api("DELETE", `/api/subtasks/${el.dataset.sub}`); await refresh({ modal: true }); break;
+      case "onedrive-open": await openOneDrive(m.id); break;
+      case "od-tab": Object.assign(m, { view: el.dataset.view, path: [], search: "" }); await oneDriveLoad(); break;
+      case "od-up": if (m.search) m.search = ""; else m.path.pop(); await oneDriveLoad(); break;
+      case "od-site": m.path.push({ site: el.dataset.id, name: el.dataset.name }); await oneDriveLoad(); break;
+      case "od-library": m.path.push({ drive: el.dataset.id, name: el.dataset.name }); await oneDriveLoad(); break;
+      case "od-folder": m.path.push({ drive: el.dataset.drive, item: el.dataset.id, name: el.dataset.name }); await oneDriveLoad(); break;
+      case "od-pick": {
+        await api("POST", `/api/tasks/${m.taskId}/onedrive`, { drive: el.dataset.drive, item: el.dataset.id });
+        S.modal = { kind: "task", id: m.taskId }; await refresh({ modal: true }); toast("Attached from OneDrive"); break;
+      }
+      case "od-done": S.modal = { kind: "task", id: m.taskId }; renderModal(); break;
       case "attach-link-open": { const fm = $modal.querySelector("form[data-form=attach-link]"); fm.hidden = !fm.hidden; if (!fm.hidden) fm.querySelector("input").focus(); break; }
       case "attach-del": {
         const a = taskById(m.id)?.attachments.find((x) => x.id === Number(el.dataset.att));
@@ -1080,6 +1151,7 @@ document.addEventListener("submit", async (e) => {
       }
       case "domain-share": await share(`/api/domains/${S.modal.id}/members`, f.email.trim()); await refresh({ modal: true }); break;
       case "task-share": await share(`/api/tasks/${S.modal.id}/members`, f.email.trim()); await refresh({ modal: true }); break;
+      case "od-search": S.modal.search = f.q.trim(); S.modal.path = []; await oneDriveLoad(); break;
       case "attach-link": await api("POST", `/api/tasks/${S.modal.id}/links`, { url: f.url.trim(), ...(f.name?.trim() ? { name: f.name.trim() } : {}) }); await refresh({ modal: true }); toast("Link attached"); break;
       case "sub-add": if (f.title.trim()) { await api("POST", `/api/tasks/${S.modal.id}/subtasks`, { title: f.title }); await refresh({ modal: true }); $modal.querySelector("form[data-form=sub-add] input")?.focus(); } break;
       case "event-save": {
@@ -1241,8 +1313,8 @@ async function boot() {
     history.replaceState(null, "", "/" + location.hash);
     const code = (new URLSearchParams(location.search).get("code") || "").replace(/[^A-Za-z0-9_]/g, "");
     const hints = { AADSTS7000215: "the app's client secret is wrong (use the secret's Value, not its ID)", AADSTS7000222: "the app's client secret has expired", AADSTS50011: "Microsoft doesn't know this app's return address", AADSTS700016: "the app id is wrong", AADSTS65001: "permission to the calendar wasn't granted" };
-    const msg = { connected: "Calendar connected ✅", denied: "Microsoft sign-in was cancelled", off: "The calendar isn't set up on this server", error: `Couldn't connect the calendar${code ? ` (${code}${hints[code] ? `: ${hints[code]}` : ""})` : ""}. Try again.` }[msq];
-    if (msg) setTimeout(() => toast(msg, msq !== "connected", code ? 9000 : 2600), 300);
+    const msg = { files: "OneDrive connected ✅ — use “OneDrive” in a task's attachments", connected: "Calendar connected ✅", denied: "Microsoft sign-in was cancelled", off: "The calendar isn't set up on this server", error: `Couldn't connect the calendar${code ? ` (${code}${hints[code] ? `: ${hints[code]}` : ""})` : ""}. Try again.` }[msq];
+    if (msg) setTimeout(() => toast(msg, msq !== "connected" && msq !== "files", code ? 9000 : 3500), 300);
   }
   await load();
   render();

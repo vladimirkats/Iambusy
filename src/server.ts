@@ -12,6 +12,7 @@ import { oauthRouter, connectedApps, revokeApp, baseUrl } from "./oauth.js";
 import * as ms from "./microsoft.js";
 import * as mirror from "./mirror.js";
 import * as files from "./files.js";
+import * as onedrive from "./onedrive.js";
 import * as cal from "./calendar.js";
 import { mcpRouter } from "./mcp.js";
 
@@ -266,7 +267,7 @@ app.get("/auth/microsoft/start", async (req, res, next) => {
     const user = await sessionUser(req);
     if (!user) return res.redirect("/");
     if (limited(`ms:${user.id}`, 20, 3600_000)) return res.redirect("/?ms=error#/calendar");
-    res.redirect(await ms.authUrl(user.id, baseUrl(req)));
+    res.redirect(await ms.authUrl(user.id, baseUrl(req), { files: req.query.files === "1", back: req.query.back }));
   } catch (e) {
     if (e instanceof AppError) return res.redirect("/?ms=off#/calendar");
     next(e);
@@ -284,10 +285,11 @@ app.get("/auth/microsoft/callback", async (req, res) => {
     return res.redirect(`/?ms=${req.query.error === "access_denied" ? "denied" : "error"}${why ? `&code=${why}` : ""}#/calendar`);
   }
   try {
-    await ms.finishAuth(user.id, code, state, baseUrl(req));
+    const done = await ms.finishAuth(user.id, code, state, baseUrl(req));
     // Fill the "I'm busy" calendar in Outlook with what this person already has.
     await mirror.syncUser(user.id, { force: true });
-    res.redirect("/?ms=connected#/calendar");
+    // Back to where the person started (a hash route of this app, checked when it was stored).
+    res.redirect(`/?ms=${done.files ? "files" : "connected"}${done.back || "#/calendar"}`);
   } catch (e) {
     console.error("microsoft connect failed", (e as Error).message);
     const code = String((e as any).code || "").replace(/[^A-Za-z0-9_]/g, "");
@@ -625,6 +627,20 @@ app.post(
   "/api/tasks/:id/links",
   h(async (req, res) => {
     const id = await files.addLink(uid(req), idOf(req.params.id), req.body?.url, req.body?.name);
+    res.json({ id, task: await core.getTask(uid(req), idOf(req.params.id)) });
+  }),
+);
+// OneDrive / SharePoint picker (needs the files permission on the Microsoft connection).
+app.get(
+  "/api/onedrive",
+  h(async (req, res) => {
+    res.json(await onedrive.browse(uid(req), req.query));
+  }),
+);
+app.post(
+  "/api/tasks/:id/onedrive",
+  h(async (req, res) => {
+    const id = await onedrive.attach(uid(req), idOf(req.params.id), req.body?.drive, req.body?.item);
     res.json({ id, task: await core.getTask(uid(req), idOf(req.params.id)) });
   }),
 );
